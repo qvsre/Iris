@@ -1,5 +1,6 @@
-name: Iris preview
+name: Windows release
 on: workflow_dispatch
+concurrency: iris-windows-release
 permissions:
   contents: write
 jobs:
@@ -31,5 +32,6 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           $sha = (Get-FileHash IrisSetup.exe).Hash
-          $notes = "Windows 11 x64 preview. Download IrisSetup.exe and run it to install for your account. Open Iris from Start and remove it through Installed apps. This preview is unsigned and Windows may show a SmartScreen warning. Includes process search, CPU and memory monitoring, and basic process controls. Save your work before closing processes. Customize the dashboard with installed fonts, three gradient stops, local backgrounds and saved layouts. Includes GPU readings, a process inspector, system inventory and controls for services and startup. Tested on Windows Server 2022. Windows 11 desktop behavior remains unverified. SHA-256: $sha"
-          gh release create v0.2.0-preview.2 IrisSetup.exe --target $env:GITHUB_SHA --prerelease --title 'Iris 0.2.0 Preview 2' --notes $notes
+          "$sha  IrisSetup.exe" | Set-Content IrisSetup.exe.sha256 -Encoding ascii
+          Add-Content RELEASE.md "`n**SHA-256** `n`n    $sha"
+          gh release create v0.3.0 IrisSetup.exe IrisSetup.exe.sha256 --target $env:GITHUB_SHA --latest --title 'Iris 0.3.0' --notes-file RELEASE.md
