@@ -1,0 +1,35 @@
+name: Iris preview
+on: workflow_dispatch
+permissions:
+  contents: write
+jobs:
+  package:
+    if: github.ref == 'refs/heads/main' && github.repository == 'qvsre/Iris'
+    runs-on: windows-2022
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - run: cmake -S . -B build -A x64
+      - run: cmake --build build --config Release
+      - run: ctest --test-dir build -C Release --output-on-failure
+      - name: Package installer
+        run: |
+          Copy-Item build/Release/Iris.exe .
+          $nsis = 'C:\Program Files (x86)\NSIS\makensis.exe'
+          if (!(Test-Path $nsis)) {
+            choco install nsis -y --no-progress
+            if ($LASTEXITCODE) { throw 'NSIS installation failed' }
+          }
+          & $nsis /V2 setup.nsi
+      - name: Install, launch, verify live readings and uninstall
+        timeout-minutes: 3
+        run: ./smoke.ps1
+      - name: Publish tested installer
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $sha = (Get-FileHash IrisSetup.exe).Hash
+          $notes = "Windows 11 x64 preview. Download IrisSetup.exe and run it to install for your account. Open Iris from Start and remove it through Installed apps. This preview is unsigned and Windows may show a SmartScreen warning. Includes process search, CPU and memory monitoring, and basic process controls. Save your work before closing processes. Advanced dashboards and persistent themes are still in development. SHA-256: $sha"
+          gh release create v0.1.0-preview.1 IrisSetup.exe --target $env:GITHUB_SHA --prerelease --title 'Iris 0.1.0 Preview 1' --notes $notes
