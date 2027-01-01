@@ -8,6 +8,7 @@
 #include <string.h>
 #include <strsafe.h>
 Settings prefs, display;
+wchar_t family[LF_FACESIZE];
 wchar_t wallpaper[MAX_PATH];
 const wchar_t *cards[6] = {L"Processor", L"Memory",     L"Disk I/O",
                            L"Network",   L"GPU engine", L"Processes"};
@@ -29,13 +30,15 @@ static const wchar_t *names[] = {
     L"Typeface",        L"Text size",       L"Font weight",
     L"Corner radius",   L"Border width",    L"Card spacing",
     L"Row density",     L"Right sidebar",   L"Motion",
-    L"Graph stroke",    L"History seconds", L"Follow Windows"};
+    L"Graph stroke",    L"History seconds", L"Follow Windows",
+    L"Window material", L"Start stop %",    L"End stop %"};
 static const wchar_t *choices[][9] = {
     {L"Cover", L"Contain", L"Stretch"},
     {L"Top left", L"Top", L"Top right", L"Left", L"Center", L"Right",
      L"Bottom left", L"Bottom", L"Bottom right"},
     {L"Segoe UI", L"Calibri", L"Consolas", L"Georgia", L"Arial"},
-    {L"Compact", L"Normal", L"Relaxed"}};
+    {L"Compact", L"Normal", L"Relaxed"},
+    {L"Solid", L"Mica (Windows 11)", L"Acrylic (Windows 11)"}};
 static int local(const wchar_t *p) {
   if (!p || !p[0] || p[1] != L':' || p[2] != L'\\' || wcschr(p + 2, L':'))
     return 0;
@@ -90,6 +93,30 @@ static int writeFile(const wchar_t *path, const Settings *s, int theme) {
   free(data);
   return ok;
 }
+// Bounded, local event codes only. No process names, arguments or file paths.
+static void diagnostic(const char *event) {
+  wchar_t path[MAX_PATH];
+  if (!*cfg || FAILED(StringCchPrintfW(path, MAX_PATH, L"%ls.log", cfg)))
+    return;
+  HANDLE f = CreateFileW(path, GENERIC_WRITE, FILE_SHARE_READ, NULL,
+                         OPEN_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL);
+  if (f == INVALID_HANDLE_VALUE)
+    return;
+  LARGE_INTEGER length;
+  if (GetFileSizeEx(f, &length) && length.QuadPart > 32768 - 128)
+    SetEndOfFile(f);
+  else
+    SetFilePointer(f, 0, NULL, FILE_END);
+  SYSTEMTIME t;
+  GetSystemTime(&t);
+  char record[128];
+  DWORD written;
+  if (SUCCEEDED(StringCchPrintfA(
+          record, 128, "%04d-%02d-%02dT%02d:%02d:%02dZ %s\r\n", t.wYear,
+          t.wMonth, t.wDay, t.wHour, t.wMinute, t.wSecond, event)))
+    WriteFile(f, record, (DWORD)strlen(record), &written, NULL);
+  CloseHandle(f);
+}
 void loadPrefs(void) {
   defaults(&prefs);
   wchar_t dir[MAX_PATH];
@@ -101,8 +128,12 @@ void loadPrefs(void) {
   StringCchPrintfW(cfg, MAX_PATH, L"%ls\\config.json", dir);
   StringCchPrintfW(backup, MAX_PATH, L"%ls\\previous.json", dir);
   StringCchPrintfW(img, MAX_PATH, L"%ls\\background.img", dir);
-  if (!readFile(cfg, &prefs, 0))
-    readFile(backup, &prefs, 0);
+  if (!readFile(cfg, &prefs, 0)) {
+    int recovered = readFile(backup, &prefs, 0);
+    if (GetFileAttributesW(cfg) != INVALID_FILE_ATTRIBUTES)
+      diagnostic(recovered ? "settings-backup-restored"
+                           : "settings-defaults-restored");
+  }
   if (GetFileAttributesW(img) != INVALID_FILE_ATTRIBUTES)
     StringCchCopyW(wallpaper, MAX_PATH, img);
 }
@@ -112,7 +143,10 @@ int savePrefs(void) {
   Settings old = prefs;
   if (readFile(cfg, &old, 0))
     writeFile(backup, &old, 0);
-  return writeFile(cfg, &prefs, 0);
+  int ok = writeFile(cfg, &prefs, 0);
+  if (!ok)
+    diagnostic("settings-save-failed");
+  return ok;
 }
 COLORREF color(int id) {
   int c = display.v[id];
@@ -120,6 +154,11 @@ COLORREF color(int id) {
 }
 void syncTheme(HWND w) {
   display = prefs;
+  family[0] = 0;
+  if (*prefs.family &&
+      !MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, prefs.family, -1,
+                           family, LF_FACESIZE))
+    family[0] = 0;
   if (display.v[SYSTEM]) {
     DWORD light = 1, len = sizeof light;
     RegGetValueW(
@@ -138,6 +177,7 @@ void syncTheme(HWND w) {
       display.v[i] = RGB(GetBValue(c), GetGValue(c), GetRValue(c));
     }
     display.v[OPACITY] = 0;
+    display.v[BACKDROP] = 0;
     display.v[MOTION] = 0;
   }
   BOOL motion = TRUE;
@@ -171,18 +211,32 @@ static void update(HWND d) {
       k = 0;
     int v = prefs.v[k];
     wchar_t val[90];
-    int mode = k == FIT        ? 0
+    int mode = k == BACKDROP   ? 4
+               : k == FIT      ? 0
                : k == POSITION ? 1
                : k == FONT     ? 2
                : k == DENSITY  ? 3
                                : -1;
     if (k < 16)
       StringCchPrintfW(val, 90, L"%ls\r\n#%06X", names[k], v);
+    else if (k == FONT && family[0])
+      StringCchPrintfW(val, 90, L"Typeface\r\n%ls", family);
     else if (mode >= 0)
       StringCchPrintfW(val, 90, L"%ls\r\n%ls", names[k], choices[mode][v]);
     else
       StringCchPrintfW(val, 90, L"%ls\r\n%d", names[k], v);
     SetDlgItemTextW(d, 205, val);
+    int selected = -1;
+    for (int i = 0; i < 5; i++) {
+      Settings model = prefs;
+      preset(&model, i);
+      if (!memcmp(model.v, prefs.v, sizeof(int) * 16) &&
+          model.v[SYSTEM] == prefs.v[SYSTEM])
+        selected = i;
+    }
+    if (prefs.v[SYSTEM])
+      selected = 4;
+    SEND(201, CB_SETCURSEL, selected, 0);
     ShowWindow(GetDlgItem(d, 207), k < 16 ? SW_SHOW : SW_HIDE);
     ShowWindow(GetDlgItem(d, 206), k >= 16 ? SW_SHOW : SW_HIDE);
     if (k >= 16) {
@@ -335,12 +389,41 @@ static INT_PTR CALLBACK dialog(HWND d, UINT m, WPARAM a, LPARAM b) {
       return FALSE;
     restore(indexNow = next);
   } else {
-    if (id == 201)
+    if (id == 213) {
+      LOGFONTW lf = {0};
+      lf.lfHeight = -MulDiv(prefs.v[FONTSIZE], GetDpiForWindow(w), 96);
+      lf.lfWeight = prefs.v[WEIGHT] * 100;
+      StringCchCopyW(lf.lfFaceName, LF_FACESIZE,
+                     *family ? family : choices[2][prefs.v[FONT]]);
+      CHOOSEFONTW cf = {sizeof cf};
+      cf.hwndOwner = d;
+      cf.lpLogFont = &lf;
+      cf.Flags = CF_SCREENFONTS | CF_INITTOLOGFONTSTRUCT | CF_FORCEFONTEXIST |
+                 CF_NOVERTFONTS | CF_LIMITSIZE;
+      cf.nSizeMin = 8;
+      cf.nSizeMax = 14;
+      if (!ChooseFontW(&cf))
+        return TRUE;
+      if (!WideCharToMultiByte(CP_UTF8, 0, lf.lfFaceName, -1, prefs.family,
+                               sizeof prefs.family, NULL, NULL))
+        return TRUE;
+      prefs.v[FONTSIZE] = max(11, min(19, MulDiv(cf.iPointSize, 96, 720)));
+      prefs.v[WEIGHT] = max(3, min(8, lf.lfWeight / 100));
+      SEND(204, LB_SETCURSEL, FONT, 0);
+    } else if (id == 201)
       preset(&prefs, (int)SEND(201, CB_GETCURSEL, 0, 0));
     else if (id == 206 && k >= 16) {
       int value = (int)SEND(206, TBM_GETPOS, 0, 0);
       if (value == prefs.v[k])
         return TRUE;
+      if (k == FONT)
+        prefs.family[0] = 0;
+      if (k == STOP)
+        value = max(prefs.v[FIRSTSTOP] + 1, min(prefs.v[LASTSTOP] - 1, value));
+      if (k == FIRSTSTOP)
+        value = min(prefs.v[STOP] - 1, value);
+      if (k == LASTSTOP)
+        value = max(prefs.v[STOP] + 1, value);
       prefs.v[k] = value;
     } else if (id == 207 && k >= 0 && k < 16) {
       static COLORREF swatches[16];
@@ -363,6 +446,7 @@ static INT_PTR CALLBACK dialog(HWND d, UINT m, WPARAM a, LPARAM b) {
       Settings def;
       defaults(&def);
       memcpy(prefs.v, def.v, sizeof def.v);
+      prefs.family[0] = 0;
       wallpaper[0] = 0;
     } else if (id == 221)
       prefs.slot = (int)SEND(221, CB_GETCURSEL, 0, 0);

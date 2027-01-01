@@ -2,6 +2,7 @@
 // COM graphics bindings live here. The UI thread owns this single dashboard
 // target.
 #include "visual.h"
+extern "C" wchar_t family[LF_FACESIZE];
 #include <d2d1.h>
 #include <dwrite.h>
 #include <dxgi.h>
@@ -21,6 +22,7 @@ static IDWriteFactory *writeFactory;
 static ID2D1HwndRenderTarget *rt;
 static ID2D1SolidColorBrush *ink;
 static IDWriteTextFormat *formats[3];
+static wchar_t lastFamily[LF_FACESIZE];
 static int lastFont = -1, lastSize, lastWeight;
 static ID2D1Bitmap *image;
 static wchar_t cached[MAX_PATH];
@@ -97,13 +99,13 @@ static bool init(HWND window, const int *v, UINT w, UINT h) {
   }
   static const wchar_t *fonts[] = {L"Segoe UI", L"Calibri", L"Consolas",
                                    L"Georgia", L"Arial"};
-  if (lastFont != v[FONT] || lastSize != v[FONTSIZE] ||
-      lastWeight != v[WEIGHT]) {
+  if (wcscmp(family, lastFamily) || lastFont != v[FONT] ||
+      lastSize != v[FONTSIZE] || lastWeight != v[WEIGHT]) {
     lastFont = -1;
     for (int i = 0; i < 3; i++) {
       drop(formats[i]);
       if (FAILED(writeFactory->CreateTextFormat(
-              fonts[v[FONT]], nullptr,
+              *family ? family : fonts[v[FONT]], nullptr,
               (DWRITE_FONT_WEIGHT)(i == 1 ? 600 : v[WEIGHT] * 100),
               DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL,
               (float)v[FONTSIZE] * (i == 1   ? 1.8f
@@ -113,6 +115,7 @@ static bool init(HWND window, const int *v, UINT w, UINT h) {
         return false;
       formats[i]->SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP);
     }
+    StringCchCopyW(lastFamily, LF_FACESIZE, family);
     lastFont = v[FONT];
     lastSize = v[FONTSIZE];
     lastWeight = v[WEIGHT];
@@ -130,9 +133,9 @@ int paintBoard(HWND win, const Settings *s, const History *hist, RECT *hit,
   picture(file);
   rt->BeginDraw();
   rt->Clear(ColorF((UINT32)v[BACK]));
-  D2D1_GRADIENT_STOP stops[] = {{0, ColorF((UINT32)v[BACK])},
+  D2D1_GRADIENT_STOP stops[] = {{v[FIRSTSTOP] / 100.f, ColorF((UINT32)v[BACK])},
                                 {v[STOP] / 100.f, ColorF((UINT32)v[MID])},
-                                {1, ColorF((UINT32)v[END])}};
+                                {v[LASTSTOP] / 100.f, ColorF((UINT32)v[END])}};
   ID2D1GradientStopCollection *sc = nullptr;
   ID2D1LinearGradientBrush *bg = nullptr;
   float a = v[ANGLE] * .017453293f, x = cosf(a), y = sinf(a),

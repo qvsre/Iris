@@ -12,13 +12,14 @@
 #include <psapi.h>
 #include <softpub.h>
 #include <stdlib.h>
+#include <wbemidl.h>
 #include <strsafe.h>
 #include <wincrypt.h>
 #include <windows.h>
 #include <winioctl.h>
 #include <wintrust.h>
 static PDH_HQUERY query;
-static PDH_HCOUNTER counters[7];
+static PDH_HCOUNTER counters[9];
 static const wchar_t *paths[] = {
     L"\\PhysicalDisk(_Total)\\Disk Read Bytes/sec",
     L"\\PhysicalDisk(_Total)\\Disk Write Bytes/sec",
@@ -26,7 +27,9 @@ static const wchar_t *paths[] = {
     L"\\Processor Information(*)\\% Processor Time",
     L"\\GPU Engine(*)\\Utilization Percentage",
     L"\\Paging File(_Total)\\% Usage",
-    L"\\Processor Information(_Total)\\Processor Frequency"};
+    L"\\Processor Information(_Total)\\Processor Frequency",
+    L"\\GPU Adapter Memory(*)\\Dedicated Usage",
+    L"\\GPU Adapter Memory(*)\\Shared Usage"};
 static MIB_IF_TABLE2 *previous;
 static ULONGLONG stamp;
 void closeTelemetry(void) {
@@ -70,13 +73,30 @@ static void engines(Sample *s, int id) {
       if (items[i].FmtValue.CStatus > 1)
         continue;
       double value = items[i].FmtValue.doubleValue;
-      if (id == 3) {
+      if (id >= 7) {
+        if (shown++ < 16)
+          INFO(L"%ls    %ls %.1f MiB\r\n", items[i].szName,
+               id == 7 ? L"Dedicated in use" : L"Shared in use",
+               value / 1048576.);
+      } else if (id == 3) {
         if (!wcsstr(items[i].szName, L"_Total")) {
           INFO(L"%ls   %.0f%%       ", items[i].szName, value);
           if (++shown % 5 == 0)
             INFO(L"\r\n");
         }
       } else {
+        const wchar_t *name = items[i].szName;
+        if (!wcsncmp(name, L"pid_", 4)) {
+          wchar_t *end = NULL;
+          unsigned long pid = wcstoul(name + 4, &end, 10);
+          if (pid && end && *end == L'_')
+            for (int j = 0; j < s->n; j++)
+              if (s->rows[j].pid == pid) {
+                if (value > s->rows[j].gpu)
+                  s->rows[j].gpu = value;
+                break;
+              }
+        }
         if (value > s->gpu)
           s->gpu = value;
         if (value > .05 && shown++ < 40)
@@ -202,7 +222,7 @@ void telemetry(Sample *s) {
   if (!*hardware)
     inventory(hardware, 4096);
   if (!query && !PdhOpenQueryW(NULL, 0, &query))
-    for (int i = 0; i < 7; i++)
+    for (int i = 0; i < 9; i++)
       PdhAddEnglishCounterW(query, paths[i], 0, &counters[i]);
   int good = query && !PdhCollectQueryData(query);
   ULONGLONG secs = GetTickCount64() / 1000;
@@ -253,8 +273,11 @@ void telemetry(Sample *s) {
   if (good)
     engines(s, 3);
   INFO(L"\r\n\r\nGRAPHICS    /    Active process engines\r\n");
-  if (good)
+  if (good) {
     engines(s, 4);
+    engines(s, 7);
+    engines(s, 8);
+  }
   if (s->gpu < 0)
     INFO(L"No GPU counters reported by the driver.\r\n");
   INFO(L"Temperature unavailable through the current adapter interfaces.\r\n");
@@ -474,6 +497,53 @@ void manage(HWND w, int mode) {
     free(m.items);
   }
 }
+// Query only the selected local process. The original handle pins its identity;
+// discard the answer if it exited before WMI returned. Never log arguments.
+static void processArguments(HANDLE process, DWORD pid, wchar_t *text) {
+  IWbemLocator *locator = NULL;
+  IWbemServices *services = NULL;
+  IWbemClassObject *item = NULL;
+  BSTR ns = SysAllocString(L"ROOT\\CIMV2");
+  wchar_t object[80];
+  StringCchPrintfW(object, 80, L"Win32_Process.Handle=\"%lu\"", pid);
+  BSTR name = SysAllocString(object);
+  VARIANT v;
+  VariantInit(&v);
+  int available = 0;
+  if (ns && name &&
+      SUCCEEDED(CoCreateInstance(&CLSID_WbemLocator, NULL, CLSCTX_INPROC_SERVER,
+                                 &IID_IWbemLocator, (void **)&locator)) &&
+      SUCCEEDED(locator->lpVtbl->ConnectServer(locator, ns, NULL, NULL, NULL,
+                                               WBEM_FLAG_CONNECT_USE_MAX_WAIT,
+                                               NULL, NULL, &services)) &&
+      SUCCEEDED(
+          CoSetProxyBlanket((IUnknown *)services, RPC_C_AUTHN_WINNT,
+                            RPC_C_AUTHZ_NONE, NULL, RPC_C_AUTHN_LEVEL_CALL,
+                            RPC_C_IMP_LEVEL_IMPERSONATE, NULL, EOAC_NONE)) &&
+      SUCCEEDED(
+          services->lpVtbl->GetObject(services, name, 0, NULL, &item, NULL)) &&
+      item &&
+      SUCCEEDED(item->lpVtbl->Get(item, L"CommandLine", 0, &v, NULL, NULL)) &&
+      v.vt == VT_BSTR && v.bstrVal &&
+      WaitForSingleObject(process, 0) == WAIT_TIMEOUT) {
+    append(text, 49152,
+           L"\r\nCommand line (may contain private arguments)\r\n%ls\r\n",
+           v.bstrVal);
+    available = 1;
+  }
+  if (!available)
+    append(text, 49152, L"\r\nCommand line unavailable for this process.\r\n");
+  VariantClear(&v);
+  SysFreeString(name);
+  SysFreeString(ns);
+  if (item)
+    item->lpVtbl->Release(item);
+  if (services)
+    services->lpVtbl->Release(services);
+  if (locator)
+    locator->lpVtbl->Release(locator);
+}
+
 void details(HWND w, HANDLE h, const Row *r, const wchar_t *path) {
   wchar_t *text = calloc(49152, sizeof(wchar_t));
   if (!text)
@@ -499,6 +569,8 @@ void details(HWND w, HANDLE h, const Row *r, const wchar_t *path) {
   if (r->ram)
     append(text, 49152, L"Working set %.1f MiB    Private %.1f MiB\r\n",
            r->ram / 1048576., r->priv / 1048576.);
+  if (r->gpu >= 0)
+    append(text, 49152, L"Busiest GPU engine %.1f%%\r\n", r->gpu);
   if (r->rate >= 0)
     append(text, 49152, L"I/O %.1f KiB/s\r\n", r->rate);
   append(text, 49152, L"Recent CPU (%%): ");
@@ -537,6 +609,7 @@ void details(HWND w, HANDLE h, const Row *r, const wchar_t *path) {
     trust.dwStateAction = WTD_STATEACTION_CLOSE;
     WinVerifyTrust(NULL, &policy, &trust);
   }
+  processArguments(h, r->pid, text);
   Manager m = {0, 0, NULL, text};
   DialogBoxParamW(GetModuleHandleW(NULL), MAKEINTRESOURCEW(240), w, manager,
                   (LPARAM)&m);

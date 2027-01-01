@@ -224,7 +224,8 @@ static void layout(HWND w) {
       y = right ? width - side : 0, cw = max(50, width - side - 2 * gap);
   for (int i = 0; i < 8; i++)
     MoveWindow(nav[i], y + gap / 2, top + (row + 4) * i, side - gap, row, TRUE);
-  MoveWindow(summary, x, scale(w, 17), max(20, cw - 100), scale(w, 35), TRUE);
+  MoveWindow(summary, x, scale(w, 17), max(20, cw - scale(w, 100)),
+             scale(w, 35), TRUE);
   MoveWindow(pauseBtn, x + cw - scale(w, 92), scale(w, 12), scale(w, 92),
              scale(w, 32), TRUE);
   int graph = page == 0 ? max(140, (height - top) * 50 / 100) : 0;
@@ -249,7 +250,7 @@ static void decorate(HWND w) {
   static const wchar_t *fonts[] = {L"Segoe UI", L"Calibri", L"Consolas",
                                    L"Georgia", L"Arial"};
   int *v = display.v;
-  const wchar_t *face = fonts[v[FONT]];
+  const wchar_t *face = *family ? family : fonts[v[FONT]];
   uiFont = CreateFontW(-scale(w, v[FONTSIZE]), 0, 0, 0, v[WEIGHT] * 100, 0, 0,
                        0, DEFAULT_CHARSET, 0, 0, CLEARTYPE_QUALITY, 0, face);
   boldFont = CreateFontW(-scale(w, v[FONTSIZE] + 2), 0, 0, 0, 600, 0, 0, 0,
@@ -274,6 +275,15 @@ static void decorate(HWND w) {
   }
   BOOL dark = GetRValue(color(BACK)) < 120;
   DwmSetWindowAttribute(w, 20, &dark, sizeof dark);
+  // DWMWA_SYSTEMBACKDROP_TYPE is supported from Windows 11 build 22621.
+  int material = v[BACKDROP] + 1;
+  BOOL composited = FALSE;
+  if (SUCCEEDED(DwmIsCompositionEnabled(&composited)) && composited) {
+    if (FAILED(DwmSetWindowAttribute(w, 38, &material, sizeof material)))
+      material = 1;
+    MARGINS frame = {0, 0, material == 1 ? 0 : 1, 0};
+    DwmExtendFrameIntoClientArea(w, &frame);
+  }
   layout(w);
   RedrawWindow(w, NULL, NULL, RDW_INVALIDATE | RDW_ERASE | RDW_ALLCHILDREN);
 }
@@ -310,17 +320,18 @@ static void saveWindow(HWND w) {
     prefs.rect[2] = r.right - r.left;
     prefs.rect[3] = r.bottom - r.top;
   }
-  for (int i = 0; i < 12; i++)
+  for (int i = 0; i < 13; i++)
     prefs.cols[i] = ListView_GetColumnWidth(table, i);
   prefs.cols[0] = max(prefs.cols[0], 40);
+  ListView_GetColumnOrderArray(table, 13, prefs.columnOrder);
   prefs.interval = interval;
   savePrefs();
 }
 
-static wchar_t *labels[] = {L"Process",   L"PID",          L"Parent",
-                            L"CPU %",     L"RAM MiB",      L"Private MiB",
-                            L"I/O KiB/s", L"Threads",      L"Handles",
-                            L"Account",   L"Architecture", L"Access"};
+static wchar_t *labels[] = {
+    L"Process",      L"PID",       L"Parent",  L"CPU %",   L"RAM MiB",
+    L"Private MiB",  L"I/O KiB/s", L"Threads", L"Handles", L"Account",
+    L"Architecture", L"Access",    L"GPU %"};
 static DWORD WINAPI collect(void *arg) {
   CoInitializeEx(NULL, COINIT_MULTITHREADED);
   HANDLE events[] = {stop, wake};
@@ -380,6 +391,9 @@ static int compare(const void *x, const void *y) {
     break;
   case 10:
     c = _wcsicmp(a->arch, b->arch);
+    break;
+  case 12:
+    c = COMPARE(gpu);
     break;
   case 11:
     c = COMPARE(born);
@@ -448,6 +462,8 @@ static void cell(LVITEMW *item) {
                        collapsed(r->pid) ? L"+ " : L"", r->name);
     else
       StringCchCopyW(out, len, r->name);
+  } else if (j == 12) {
+    StringCchPrintfW(out, len, r->gpu < 0 ? L"--" : L"%.1f", r->gpu);
   } else if (j >= 9) {
     const wchar_t *t = j == 9    ? r->user
                        : j == 10 ? r->arch
@@ -519,7 +535,7 @@ static LRESULT CALLBACK proc(HWND w, UINT m, WPARAM a, LPARAM b) {
                                                  LVS_EX_HEADERDRAGDROP);
 
     ListView_SetTextColor(table, RGB(232, 230, 241));
-    for (int j = 0; j < 12; j++) {
+    for (int j = 0; j < 13; j++) {
       LVCOLUMNW c = {0};
       c.mask = LVCF_TEXT | LVCF_WIDTH | LVCF_FMT;
       c.pszText = labels[j];
@@ -527,6 +543,7 @@ static LRESULT CALLBACK proc(HWND w, UINT m, WPARAM a, LPARAM b) {
       c.fmt = j && j < 9 ? LVCFMT_RIGHT : LVCFMT_LEFT;
       ListView_InsertColumn(table, j, &c);
     }
+    ListView_SetColumnOrderArray(table, 13, prefs.columnOrder);
     HMENU menu = CreateMenu(), p = CreatePopupMenu(), v = CreatePopupMenu();
     wchar_t *verbs[] = {L"&Inspect", L"Request &close...",
                         L"&Force termination...", L"&Below-normal priority...",
@@ -539,12 +556,35 @@ static LRESULT CALLBACK proc(HWND w, UINT m, WPARAM a, LPARAM b) {
     AppendMenuW(v, 0, 33, L"Appearance...");
     processMenu = p;
     AppendMenuW(p, 0, 34, L"Expand or collapse branch");
-    for (int j = 1; j < 12; j++)
+    for (int j = 1; j < 13; j++)
       AppendMenuW(v, prefs.cols[j] ? MF_CHECKED : MF_UNCHECKED, 40 + j,
                   labels[j]);
     AppendMenuW(menu, MF_POPUP, (UINT_PTR)p, L"&Process");
     AppendMenuW(menu, MF_POPUP, (UINT_PTR)v, L"&View");
     SetMenu(w, menu);
+    HWND tip = CreateWindowExW(WS_EX_TOPMOST, TOOLTIPS_CLASSW, NULL,
+                               WS_POPUP | TTS_ALWAYSTIP | TTS_NOPREFIX, 0, 0, 0,
+                               0, w, NULL, NULL, NULL);
+    static wchar_t *help[] = {
+        L"Dashboard and recent samples",
+        L"Search and sort processes. Space folds a tree branch.",
+        L"Hardware, storage and interface readings",
+        L"Inspect Windows services",
+        L"Manage user Run entries",
+        L"Preview colors, images, typography and motion",
+        L"Name workspaces and resize widgets",
+        L"View the selected process snapshot",
+        L"Filter by executable name or PID",
+        L"Drag to swap cards or resize from a lower-right corner. Space opens "
+        L"Layouts."};
+    for (int i = 0; i < 10; i++) {
+      TOOLINFOW tool = {sizeof tool};
+      tool.hwnd = w;
+      tool.uFlags = TTF_IDISHWND | TTF_SUBCLASS;
+      tool.uId = (UINT_PTR)(i < 8 ? nav[i] : i == 8 ? search : board);
+      tool.lpszText = help[i];
+      SendMessageW(tip, TTM_ADDTOOLW, 0, (LPARAM)&tool);
+    }
     syncTheme(w);
     stop = CreateEventW(NULL, TRUE, FALSE, NULL);
     ready = CreateEventW(NULL, FALSE, TRUE, NULL);
@@ -689,7 +729,11 @@ static LRESULT CALLBACK proc(HWND w, UINT m, WPARAM a, LPARAM b) {
     if (id >= 20 && id < 25)
       action(w, id - 20);
     if (id >= 30 && id <= 32) {
-      InterlockedExchange(&interval, id == 30 ? 500 : id == 31 ? 1000 : 3000);
+      prefs.interval = display.interval = id == 30   ? 500
+                                          : id == 31 ? 1000
+                                                     : 3000;
+      InterlockedExchange(&interval, prefs.interval);
+      history.count = 0;
       SetEvent(wake);
     }
     if (id == 33 || id == 105 || id == 106) {
@@ -719,7 +763,7 @@ static LRESULT CALLBACK proc(HWND w, UINT m, WPARAM a, LPARAM b) {
       manage(w, id - 102);
     if (id == 107)
       action(w, 0);
-    if (id > 40 && id < 52) {
+    if (id > 40 && id < 53) {
       int j = id - 40, show = !ListView_GetColumnWidth(table, j);
       ListView_SetColumnWidth(table, j, show ? 100 : 0);
       CheckMenuItem(GetSubMenu(GetMenu(w), 1), id,

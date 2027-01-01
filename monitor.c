@@ -65,7 +65,7 @@ int sample(Sample *s, const Sample *p) {
       r->pid = e.th32ProcessID;
       r->parent = e.th32ParentProcessID;
       r->threads = e.cntThreads;
-      r->cpu = r->rate = -1;
+      r->gpu = r->cpu = r->rate = -1;
       StringCchCopyW(r->name, 260, e.szExeFile);
       HANDLE h = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, r->pid);
       if (!h)
@@ -73,7 +73,7 @@ int sample(Sample *s, const Sample *p) {
       PROCESS_MEMORY_COUNTERS_EX mem = {0};
       IO_COUNTERS io;
       if (times(h, r)) {
-        identity(h, r);
+
         DWORD count;
         if (GetProcessHandleCount(h, &count))
           r->handles = count;
@@ -87,6 +87,8 @@ int sample(Sample *s, const Sample *p) {
         for (int j = 0; j < p->n; j++)
           if (same(r, p->rows + j)) {
             const Row *old = p->rows + j;
+            memcpy(r->arch, old->arch, sizeof r->arch);
+            memcpy(r->user, old->user, sizeof r->user);
             r->samples = min(15, old->samples);
             memcpy(r->recent, old->recent + old->samples - r->samples,
                    r->samples * sizeof(double));
@@ -98,6 +100,8 @@ int sample(Sample *s, const Sample *p) {
             break;
           }
       }
+      if (r->born && !*r->arch)
+        identity(h, r);
       if (r->cpu >= 0)
         r->recent[r->samples++] = r->cpu;
       CloseHandle(h);

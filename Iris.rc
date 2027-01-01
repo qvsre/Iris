@@ -38,7 +38,8 @@ BEGIN
  LTEXT "Background image",537,149,135,122,13
  PUSHBUTTON "&Browse...",208,149,150,65,18
  PUSHBUTTON "Clear",209,218,150,52,18
- LTEXT "Preview updates in the main window.",540,149,182,121,29
+ PUSHBUTTON "Installed &fonts...",213,149,177,121,18
+ LTEXT "Live preview",540,149,199,121,12
  PUSHBUTTON "&Import JSON...",210,12,222,80,18
  PUSHBUTTON "&Export JSON...",211,97,222,82,18
  PUSHBUTTON "Reset defaults",212,184,222,86,18

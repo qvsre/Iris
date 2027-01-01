@@ -9,7 +9,7 @@ typedef struct {
   int samples;
   uint32_t pid, parent, threads, handles;
   uint64_t born, time, ram, priv, io;
-  double cpu, rate;
+  double cpu, rate, gpu;
 } Row;
 static inline double delta(uint64_t current, uint64_t old, uint64_t elapsed,
                            double scale) {

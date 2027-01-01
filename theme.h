@@ -37,6 +37,9 @@ enum {
   LINE,
   HISTORY,
   SYSTEM,
+  BACKDROP,
+  FIRSTSTOP,
+  LASTSTOP,
   OPTIONS
 };
 enum { CARDS = 6, SLOTS = 4, MAXSAMPLES = 600 };
@@ -46,8 +49,9 @@ typedef struct {
 } Layout;
 typedef struct {
   int v[OPTIONS];
+  char family[128];
   Layout layouts[SLOTS];
-  int slot, interval, cols[12], rect[4], tree;
+  int slot, interval, cols[13], columnOrder[13], rect[4], tree;
 } Settings;
 typedef struct {
   float data[CARDS][MAXSAMPLES];

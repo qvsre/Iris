@@ -101,6 +101,14 @@ try {
     if ($button -eq 2 -and (Test-Path $cfg)) { throw 'Cancel wrote a configuration' }
   }
   if ((Get-Content $cfg -Raw | ConvertFrom-Json).theme.background -ne 0x041418) { throw 'Palette did not persist' }
+  $dlg=Open-IrisDialog 106
+  $width=[IrisUI]::GetDlgItem($dlg,224)
+  [void][IrisUI]::SendMessage($width,0x14e,2,$null)
+  [void][IrisUI]::SendMessage($dlg,273,65760,$null)
+  Exit-IrisDialog $dlg 1
+  $saved=Get-Content $cfg -Raw | ConvertFrom-Json
+  if ($saved.layouts[0].width[0] -ne 2 -or $saved.columnOrder.Count -ne 13) { throw 'Layout persistence failed' }
+  Write-Host 'Widget resizing and column order persistence passed'
   Write-Host 'Rendering, search, navigation, editor cancellation and theme apply passed'
   foreach ($state in 'active','paused') {
     if ($state -eq 'paused') { Invoke-IrisControl 11 }
