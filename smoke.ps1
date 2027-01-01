@@ -16,7 +16,7 @@ using System.Runtime.InteropServices;
 using System.Text;
 public static class IrisUI {
  [DllImport("user32.dll", CharSet=CharSet.Unicode)]
- public static extern IntPtr FindWindowEx(IntPtr parent, IntPtr after, string cls, string title);
+ public static extern IntPtr FindWindowEx(IntPtr parent, IntPtr after, string cls, IntPtr title);
  [DllImport("user32.dll", CharSet=CharSet.Unicode)]
  public static extern IntPtr SendMessage(IntPtr hwnd, int msg, IntPtr wp, StringBuilder lp);
 }
@@ -28,9 +28,11 @@ try {
     $app.Refresh()
     if ($app.HasExited) { throw "Iris exited: $($app.ExitCode)" }
     $win = $app.MainWindowHandle
+    Write-Host "Window handle: $win"
     if (!$win.ToInt64()) { continue }
-    $list = [IrisUI]::FindWindowEx($win,0,'SysListView32',$null)
-    $status = [IrisUI]::FindWindowEx($win,0,'Static',$null)
+    $list = [IrisUI]::FindWindowEx($win,0,'SysListView32',[IntPtr]::Zero)
+    $status = [IrisUI]::FindWindowEx($win,0,'Static',[IntPtr]::Zero)
+    Write-Host "Process list: $list. Summary: $status"
     if (!$list.ToInt64() -or !$status.ToInt64()) { continue }
     $count = [IrisUI]::SendMessage($list,0x1004,0,$null).ToInt32()
     $text = [Text.StringBuilder]::new(512)
