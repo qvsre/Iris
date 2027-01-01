@@ -3,6 +3,10 @@
 #include <wchar.h>
 typedef struct {
   wchar_t name[260];
+  wchar_t user[96], arch[16];
+  int indent;
+  double recent[16];
+  int samples;
   uint32_t pid, parent, threads, handles;
   uint64_t born, time, ram, priv, io;
   double cpu, rate;

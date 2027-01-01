@@ -9,11 +9,320 @@ static HWND table, search, pauseBtn, summary;
 static HANDLE stop, wake, ready, worker;
 static LONG interval = 1000, paused;
 static int n, col = 4, dir = -1;
-static COLORREF accent = RGB(187, 163, 255), bg = RGB(22, 21, 29);
-static wchar_t *labels[] = {L"Process",   L"PID",     L"Parent",
-                            L"CPU %",     L"RAM MiB", L"Private MiB",
-                            L"I/O KiB/s", L"Threads", L"Handles"};
+#include "studio.h"
+#include <dwmapi.h>
+#include <shellapi.h>
+#include <windowsx.h>
+static HWND board, report, nav[8], treeBtn;
+static HBRUSH baseBrush, panelBrush;
+static HFONT uiFont, boldFont;
+static int page, hot = -1, drag = -1, focusCard = -1, resizing;
+static LONG minimized;
+static RECT hit[6];
+static POINT start;
+static float opacity;
+static History history;
+static HMENU processMenu;
+static DWORD folded[LIMIT];
+static int foldCount;
+static int collapsed(DWORD pid) {
+  for (int j = 0; j < foldCount; j++)
+    if (folded[j] == pid)
+      return 1;
+  return 0;
+}
+static void fold(HWND t) {
+  int i = ListView_GetNextItem(t, -1, LVNI_SELECTED);
+  if (i < 0 || i >= n)
+    return;
+  DWORD pid = view[i]->pid;
+  for (int j = 0; j < foldCount; j++)
+    if (folded[j] == pid) {
+      folded[j] = folded[--foldCount];
+      return;
+    }
+  if (foldCount < LIMIT)
+    folded[foldCount++] = pid;
+}
+static Row *treeRows[LIMIT];
+static int heads[65536], siblings[LIMIT], visited[LIMIT], treeCount;
+static void branch(int pos, int depth, int hidden) {
+  if (visited[pos])
+    return;
+  visited[pos] = 1;
+  Row *r = view[pos];
+  r->indent = depth;
+  if (!hidden)
+    treeRows[treeCount++] = r;
+  if (depth >= 48 || !r->pid)
+    return;
+  int hide = hidden || collapsed(r->pid);
+  for (int j = heads[r->pid % 65536]; j != -1; j = siblings[j])
+    if (view[j]->parent == r->pid &&
+        (!r->born || !view[j]->born || r->born <= view[j]->born))
+      branch(j, depth + 1, hide);
+}
+static void treeOrder(void) {
+  static DWORD pids[65536];
+  memset(pids, 0, sizeof pids);
+  memset(heads, 255, sizeof heads);
+  memset(visited, 0, sizeof visited);
+  treeCount = 0;
+  for (int i = n - 1; i >= 0; i--) {
+    unsigned parent = view[i]->parent % 65536;
+    siblings[i] = heads[parent];
+    heads[parent] = i;
+    pids[view[i]->pid % 65536] = view[i]->pid;
+  }
+  for (int i = 0; i < n; i++)
+    if (!view[i]->parent || pids[view[i]->parent % 65536] != view[i]->parent)
+      branch(i, 0, 0);
+  for (int i = 0; i < n; i++)
+    if (!visited[i])
+      branch(i, 0, 0);
+  n = treeCount;
+  memcpy(view, treeRows, n * sizeof *view);
+}
+static int cardAt(POINT p) {
+  for (int i = 0; i < CARDS; i++)
+    if (PtInRect(hit + i, p))
+      return i;
+  return -1;
+}
+static void exchange(int from, int to) {
+  Layout *l = prefs.layouts + prefs.slot;
+  for (int j = 0; j < CARDS; j++) {
+    if (l->order[j] == from)
+      l->order[j] = to;
+    else if (l->order[j] == to)
+      l->order[j] = from;
+  }
+}
+static LRESULT CALLBACK chartProc(HWND w, UINT msg, WPARAM a, LPARAM b) {
+  POINT pt = {GET_X_LPARAM(b), GET_Y_LPARAM(b)};
+  HWND owner = GetParent(w);
+  int i = cardAt(pt);
+  switch (msg) {
+  case WM_ERASEBKGND:
+    return TRUE;
+  case WM_PAINT: {
+    PAINTSTRUCT ps;
+    HDC dc = BeginPaint(w, &ps);
+    int ok = paintBoard(w, &display, &history, hit, wallpaper, hot,
+                        GetFocus() == w ? focusCard : -1, opacity);
+    SetPropW(w, L"Iris.Rendered", (HANDLE)(INT_PTR)ok);
+    if (!ok) {
+      FillRect(dc, &ps.rcPaint, baseBrush);
+      SetTextColor(dc, color(TEXT));
+      SetBkMode(dc, TRANSPARENT);
+      DrawTextW(dc, L"Graphics unavailable. Live readings remain in System.",
+                -1, &ps.rcPaint, DT_CENTER | DT_SINGLELINE | DT_VCENTER);
+    }
+    EndPaint(w, &ps);
+    return 0;
+  }
+  case WM_SETFOCUS:
+  case WM_KILLFOCUS:
+    if (focusCard < 0)
+      focusCard = 0;
+    InvalidateRect(w, NULL, FALSE);
+    return 0;
+  case WM_GETDLGCODE:
+    return DLGC_WANTARROWS;
+  case WM_KEYDOWN:
+    if (a == VK_LEFT || a == VK_UP || a == VK_RIGHT || a == VK_DOWN) {
+      int next = (focusCard + ((a == VK_LEFT || a == VK_UP) ? 5 : 1)) % 6;
+      if (GetKeyState(VK_CONTROL) < 0) {
+        exchange(focusCard, next);
+        syncTheme(owner);
+        savePrefs();
+      }
+      focusCard = next;
+      InvalidateRect(w, NULL, FALSE);
+      return 0;
+    }
+    if (a == VK_SPACE) {
+      studio(owner, 1);
+      return 0;
+    }
+    break;
+  case WM_MOUSEMOVE: {
+    TRACKMOUSEEVENT t = {sizeof t, TME_LEAVE, w, 0};
+    TrackMouseEvent(&t);
+    if (hot != i) {
+      hot = i;
+      opacity = display.v[MOTION] ? 0 : 1;
+      if (!opacity)
+        SetTimer(w, 1, 16, NULL);
+      InvalidateRect(w, NULL, FALSE);
+    }
+    if (i >= 0 && pt.x >= hit[i].right - 20 && pt.y >= hit[i].bottom - 20)
+      SetCursor(LoadCursor(NULL, IDC_SIZEWE));
+    else if (drag >= 0)
+      SetCursor(LoadCursor(NULL, IDC_SIZEALL));
+    return 0;
+  }
+  case WM_TIMER:
+    opacity += 1.f / (1 + display.v[MOTION]);
+    if (opacity >= 1) {
+      opacity = 1;
+      KillTimer(w, 1);
+    }
+    InvalidateRect(w, NULL, FALSE);
+    return 0;
+  case WM_MOUSELEAVE:
+    hot = -1;
+    InvalidateRect(w, NULL, FALSE);
+    return 0;
+  case WM_LBUTTONDOWN:
+    if (i >= 0) {
+      SetFocus(w);
+      start = pt;
+      drag = focusCard = i;
+      resizing = pt.x >= hit[i].right - 20 && pt.y >= hit[i].bottom - 20;
+      SetCapture(w);
+      InvalidateRect(w, NULL, FALSE);
+    }
+    return 0;
+  case WM_LBUTTONUP:
+    if (drag >= 0) {
+      Layout *l = prefs.layouts + prefs.slot;
+      if (resizing && abs(pt.x - start.x) > 15) {
+        int size = l->width[drag] + (pt.x > start.x ? 1 : -1);
+        l->width[drag] = max(1, min(3, size));
+      } else if (i >= 0 && i != drag)
+        exchange(i, drag);
+      drag = -1;
+      ReleaseCapture();
+      syncTheme(owner);
+      savePrefs();
+    }
+    return 0;
+  case WM_CAPTURECHANGED:
+    drag = -1;
+    return 0;
+  case WM_CONTEXTMENU:
+    studio(owner, 1);
+    return 0;
+  case WM_DESTROY:
+    RemovePropW(w, L"Iris.Rendered");
+    releaseBoard();
+    return 0;
+  }
+  return DefWindowProcW(w, msg, a, b);
+}
+static int scale(HWND w, int x) { return MulDiv(x, GetDpiForWindow(w), 96); }
+static void layout(HWND w) {
+  if (!board)
+    return;
+  RECT rc;
+  GetClientRect(w, &rc);
+  int width = rc.right, height = rc.bottom;
+  int side = scale(w, 166), gap = scale(w, 14), top = scale(w, 60),
+      row = scale(w, 39);
+  int right = display.v[RIGHT], x = right ? gap : side + gap,
+      y = right ? width - side : 0, cw = max(50, width - side - 2 * gap);
+  for (int i = 0; i < 8; i++)
+    MoveWindow(nav[i], y + gap / 2, top + (row + 4) * i, side - gap, row, TRUE);
+  MoveWindow(summary, x, scale(w, 17), max(20, cw - 100), scale(w, 35), TRUE);
+  MoveWindow(pauseBtn, x + cw - scale(w, 92), scale(w, 12), scale(w, 92),
+             scale(w, 32), TRUE);
+  int graph = page == 0 ? max(140, (height - top) * 50 / 100) : 0;
+  MoveWindow(board, x, top, cw, graph, TRUE);
+  ShowWindow(board, page == 0 ? SW_SHOW : SW_HIDE);
+  int bar = top + graph + gap / 2;
+  MoveWindow(search, x, bar, min(cw / 2, scale(w, 365)), scale(w, 32), TRUE);
+  MoveWindow(treeBtn, x + min(cw / 2, scale(w, 365)) + gap, bar, scale(w, 150),
+             scale(w, 32), TRUE);
+  int grid = bar + scale(w, 42);
+  MoveWindow(table, x, grid, cw, max(40, height - grid - gap), TRUE);
+  MoveWindow(report, x, top, cw, max(30, height - top - gap), TRUE);
+  int vis = page == 2 ? SW_HIDE : SW_SHOW;
+  ShowWindow(table, vis);
+  ShowWindow(search, vis);
+  ShowWindow(treeBtn, vis);
+  ShowWindow(report, page == 2 ? SW_SHOW : SW_HIDE);
+  InvalidateRect(w, NULL, TRUE);
+}
+static void decorate(HWND w) {
+  HFONT old = uiFont, bold = boldFont;
+  static const wchar_t *fonts[] = {L"Segoe UI", L"Calibri", L"Consolas",
+                                   L"Georgia", L"Arial"};
+  int *v = display.v;
+  const wchar_t *face = fonts[v[FONT]];
+  uiFont = CreateFontW(-scale(w, v[FONTSIZE]), 0, 0, 0, v[WEIGHT] * 100, 0, 0,
+                       0, DEFAULT_CHARSET, 0, 0, CLEARTYPE_QUALITY, 0, face);
+  boldFont = CreateFontW(-scale(w, v[FONTSIZE] + 2), 0, 0, 0, 600, 0, 0, 0,
+                         DEFAULT_CHARSET, 0, 0, CLEARTYPE_QUALITY, 0, face);
+  DeleteObject(baseBrush);
+  DeleteObject(panelBrush);
+  baseBrush = CreateSolidBrush(color(BACK));
+  panelBrush = CreateSolidBrush(color(PANEL));
+  for (HWND c = GetWindow(w, GW_CHILD); c; c = GetWindow(c, GW_HWNDNEXT))
+    SendMessageW(c, WM_SETFONT, (WPARAM)uiFont, FALSE);
+  DeleteObject(old);
+  DeleteObject(bold);
+  ListView_SetBkColor(table, color(PANEL));
+  ListView_SetTextBkColor(table, color(PANEL));
+  ListView_SetTextColor(table, color(TEXT));
+  HIMAGELIST icons = ImageList_Create(
+      1, scale(w, v[FONTSIZE] + 7 + v[DENSITY] * 5), ILC_COLOR32, 1, 1);
+  if (icons) {
+    HIMAGELIST prior = ListView_SetImageList(table, icons, LVSIL_SMALL);
+    if (prior)
+      ImageList_Destroy(prior);
+  }
+  BOOL dark = GetRValue(color(BACK)) < 120;
+  DwmSetWindowAttribute(w, 20, &dark, sizeof dark);
+  layout(w);
+  RedrawWindow(w, NULL, NULL, RDW_INVALIDATE | RDW_ERASE | RDW_ALLCHILDREN);
+}
+static void button(DRAWITEMSTRUCT *d) {
+  int active = d->CtlID == 100 + (UINT)page;
+  RECT r = d->rcItem;
+  HDC dc = d->hDC;
+  wchar_t label[100];
+  GetWindowTextW(d->hwndItem, label, 100);
+  HBRUSH brush = CreateSolidBrush(color((d->itemState & ODS_SELECTED) ? HOVER
+                                        : active                      ? SELECTED
+                                                                      : PANEL));
+  FillRect(dc, &r, baseBrush);
+  HGDIOBJ prev = SelectObject(dc, brush),
+          pen = SelectObject(dc, GetStockObject(NULL_PEN));
+  RoundRect(dc, 0, 0, r.right, r.bottom, display.v[RADIUS], display.v[RADIUS]);
+  SelectObject(dc, pen);
+  SelectObject(dc, prev);
+  DeleteObject(brush);
+  SetTextColor(dc, color(active ? ACCENT : TEXT));
+  SetBkMode(dc, TRANSPARENT);
+  SelectObject(dc, uiFont);
+  r.left += 12;
+  DrawTextW(dc, label, -1, &r, DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
+  if (d->itemState & ODS_FOCUS)
+    DrawFocusRect(dc, &d->rcItem);
+}
+static void saveWindow(HWND w) {
+  WINDOWPLACEMENT p = {sizeof p};
+  if (GetWindowPlacement(w, &p)) {
+    RECT r = p.rcNormalPosition;
+    prefs.rect[0] = r.left;
+    prefs.rect[1] = r.top;
+    prefs.rect[2] = r.right - r.left;
+    prefs.rect[3] = r.bottom - r.top;
+  }
+  for (int i = 0; i < 12; i++)
+    prefs.cols[i] = ListView_GetColumnWidth(table, i);
+  prefs.cols[0] = max(prefs.cols[0], 40);
+  prefs.interval = interval;
+  savePrefs();
+}
+
+static wchar_t *labels[] = {L"Process",   L"PID",          L"Parent",
+                            L"CPU %",     L"RAM MiB",      L"Private MiB",
+                            L"I/O KiB/s", L"Threads",      L"Handles",
+                            L"Account",   L"Architecture", L"Access"};
 static DWORD WINAPI collect(void *arg) {
+  CoInitializeEx(NULL, COINIT_MULTITHREADED);
   HANDLE events[] = {stop, wake};
   int index = 0;
   for (;;) {
@@ -28,9 +337,13 @@ static DWORD WINAPI collect(void *arg) {
       SetEvent(ready);
     if (WaitForMultipleObjects(
             2, events, FALSE,
-            (DWORD)InterlockedCompareExchange(&interval, 0, 0)) == 0)
+            InterlockedCompareExchange(&minimized, 0, 0)
+                ? 5000
+                : (DWORD)InterlockedCompareExchange(&interval, 0, 0)) == 0)
       break;
   }
+  closeTelemetry();
+  CoUninitialize();
   return 0;
 }
 #define COMPARE(field) ((a->field > b->field) - (a->field < b->field))
@@ -62,6 +375,15 @@ static int compare(const void *x, const void *y) {
   case 7:
     c = COMPARE(threads);
     break;
+  case 9:
+    c = _wcsicmp(a->user, b->user);
+    break;
+  case 10:
+    c = _wcsicmp(a->arch, b->arch);
+    break;
+  case 11:
+    c = COMPARE(born);
+    break;
   case 8:
     c = COMPARE(handles);
     break;
@@ -87,6 +409,8 @@ static void refresh(Sample *s) {
       view[n++] = r;
   }
   qsort(view, n, sizeof *view, compare);
+  if (prefs.tree && !*filter)
+    treeOrder();
   ListView_SetItemState(table, -1, 0, LVIS_SELECTED | LVIS_FOCUSED);
   ListView_SetItemCountEx(table, n, LVSICF_NOSCROLL);
   for (int i = 0; i < n; i++)
@@ -97,8 +421,8 @@ static void refresh(Sample *s) {
   if (s->cpu >= 0)
     StringCchPrintfW(cpu, 32, L"%.1f%%", s->cpu);
   StringCchPrintfW(title, 256,
-                   L"IRIS      /      CPU   %ls        Memory   %.0f%%        "
-                   L"Available   %.2f GiB        Processes   %d / %d",
+                   L"CPU   %ls      Memory   %.0f%%      Free   %.2f GiB      "
+                   L"Processes   %d / %d",
                    cpu, s->ram, s->free / 1073741824., n, s->n);
   SetWindowTextW(summary, title);
 }
@@ -118,9 +442,19 @@ static void cell(LVITEMW *item) {
                      r->threads,
                      r->handles ? (double)r->handles : -1};
   int j = item->iSubItem;
-  if (!j)
-    StringCchCopyW(out, len, r->name);
-  else if (j > 0 && j < 9)
+  if (!j) {
+    if (prefs.tree && !GetWindowTextLengthW(search))
+      StringCchPrintfW(out, len, L"%*ls%ls%ls", min(r->indent, 18) * 3, L"",
+                       collapsed(r->pid) ? L"+ " : L"", r->name);
+    else
+      StringCchCopyW(out, len, r->name);
+  } else if (j >= 9) {
+    const wchar_t *t = j == 9    ? r->user
+                       : j == 10 ? r->arch
+                       : r->born ? L"Readable"
+                                 : L"Restricted";
+    StringCchCopyW(out, len, *t ? t : L"--");
+  } else if (j > 0 && j < 9)
     StringCchPrintfW(out, len,
                      values[j] < 0      ? L"--"
                      : j >= 3 && j <= 6 ? L"%.1f"
@@ -137,6 +471,10 @@ static void action(HWND w, int id) {
 static LRESULT CALLBACK proc(HWND w, UINT m, WPARAM a, LPARAM b) {
   switch (m) {
   case WM_CREATE: {
+    const wchar_t *buttons[] = {L"&Overview", L"&Processes", L"&System",
+                                L"Ser&vices", L"Start&up",   L"&Appearance",
+                                L"&Layouts",  L"&Inspect"};
+
     summary = CreateWindowW(L"STATIC", L"IRIS    /    Sampling...",
                             WS_CHILD | WS_VISIBLE, 16, 16, 900, 30, w, NULL,
                             NULL, NULL);
@@ -147,27 +485,46 @@ static LRESULT CALLBACK proc(HWND w, UINT m, WPARAM a, LPARAM b) {
     SendMessageW(search, EM_SETCUEBANNER, TRUE,
                  (LPARAM)L"Search process or PID");
     SendMessageW(search, EM_SETLIMITTEXT, 259, 0);
-    pauseBtn =
-        CreateWindowW(L"BUTTON", L"Pause", WS_CHILD | WS_VISIBLE | WS_TABSTOP,
-                      296, 55, 100, 28, w, (HMENU)11, NULL, NULL);
+    pauseBtn = CreateWindowW(L"BUTTON", L"Pause",
+                             BS_OWNERDRAW | WS_CHILD | WS_VISIBLE | WS_TABSTOP,
+                             296, 55, 100, 28, w, (HMENU)11, NULL, NULL);
     table = CreateWindowW(WC_LISTVIEWW, L"Processes",
                           WS_CHILD | WS_VISIBLE | WS_TABSTOP | LVS_REPORT |
-                              LVS_OWNERDATA | LVS_SINGLESEL | LVS_SHOWSELALWAYS,
+                              LVS_SHAREIMAGELISTS | LVS_OWNERDATA |
+                              LVS_SINGLESEL | LVS_SHOWSELALWAYS,
                           0, 95, 900, 420, w, (HMENU)12, NULL, NULL);
+    report = CreateWindowExW(0, L"EDIT", L"",
+                             WS_CHILD | WS_TABSTOP | ES_MULTILINE |
+                                 ES_READONLY | WS_VSCROLL | ES_AUTOVSCROLL,
+                             0, 0, 0, 0, w, (HMENU)75, NULL, NULL);
+    board =
+        CreateWindowW(L"IrisBoard", L"Resource history. Space opens Layouts.",
+                      WS_CHILD | WS_VISIBLE | WS_TABSTOP, 0, 0, 0, 0, w,
+                      (HMENU)76, NULL, NULL);
+    treeBtn = CreateWindowW(L"BUTTON",
+                            prefs.tree ? L"Tree view: on" : L"Tree view: off",
+                            WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_OWNERDRAW,
+                            0, 0, 0, 0, w, (HMENU)77, NULL, NULL);
+    for (int i = 0; i < 8; i++)
+      nav[i] =
+          CreateWindowW(L"BUTTON", buttons[i],
+                        WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_OWNERDRAW, 0, 0,
+                        0, 0, w, (HMENU)(INT_PTR)(100 + i), NULL, NULL);
+    if (!board || !report || !treeBtn)
+      return -1;
     if (!table || !search || !summary || !pauseBtn)
       return -1;
     ListView_SetExtendedListViewStyle(table, LVS_EX_FULLROWSELECT |
                                                  LVS_EX_DOUBLEBUFFER |
                                                  LVS_EX_HEADERDRAGDROP);
-    ListView_SetBkColor(table, bg);
-    ListView_SetTextBkColor(table, bg);
+
     ListView_SetTextColor(table, RGB(232, 230, 241));
-    for (int j = 0; j < 9; j++) {
+    for (int j = 0; j < 12; j++) {
       LVCOLUMNW c = {0};
       c.mask = LVCF_TEXT | LVCF_WIDTH | LVCF_FMT;
       c.pszText = labels[j];
-      c.cx = j ? 100 : 240;
-      c.fmt = j ? LVCFMT_RIGHT : LVCFMT_LEFT;
+      c.cx = prefs.cols[j];
+      c.fmt = j && j < 9 ? LVCFMT_RIGHT : LVCFMT_LEFT;
       ListView_InsertColumn(table, j, &c);
     }
     HMENU menu = CreateMenu(), p = CreatePopupMenu(), v = CreatePopupMenu();
@@ -179,12 +536,16 @@ static LRESULT CALLBACK proc(HWND w, UINT m, WPARAM a, LPARAM b) {
     AppendMenuW(v, 0, 30, L"500 ms");
     AppendMenuW(v, 0, 31, L"1 second");
     AppendMenuW(v, 0, 32, L"3 seconds");
-    AppendMenuW(v, 0, 33, L"Accent color...");
-    for (int j = 1; j < 9; j++)
-      AppendMenuW(v, MF_CHECKED, 40 + j, labels[j]);
+    AppendMenuW(v, 0, 33, L"Appearance...");
+    processMenu = p;
+    AppendMenuW(p, 0, 34, L"Expand or collapse branch");
+    for (int j = 1; j < 12; j++)
+      AppendMenuW(v, prefs.cols[j] ? MF_CHECKED : MF_UNCHECKED, 40 + j,
+                  labels[j]);
     AppendMenuW(menu, MF_POPUP, (UINT_PTR)p, L"&Process");
     AppendMenuW(menu, MF_POPUP, (UINT_PTR)v, L"&View");
     SetMenu(w, menu);
+    syncTheme(w);
     stop = CreateEventW(NULL, TRUE, FALSE, NULL);
     ready = CreateEventW(NULL, FALSE, TRUE, NULL);
     wake = CreateEventW(NULL, FALSE, FALSE, NULL);
@@ -193,21 +554,117 @@ static LRESULT CALLBACK proc(HWND w, UINT m, WPARAM a, LPARAM b) {
       return -1;
     return 0;
   }
-  case WM_SIZE:
-    MoveWindow(table, 0, 96, LOWORD(b), HIWORD(b) > 96 ? HIWORD(b) - 96 : 0,
-               TRUE);
-    MoveWindow(summary, 16, 18, LOWORD(b) - 20, 30, TRUE);
+  case WM_GETMINMAXINFO: {
+    MINMAXINFO *mm = (void *)b;
+    mm->ptMinTrackSize.x = scale(w, 840);
+    mm->ptMinTrackSize.y = scale(w, 600);
     return 0;
-  case WM_CTLCOLORSTATIC:
-    SetTextColor((HDC)a, accent);
-    SetBkColor((HDC)a, bg);
-    return (LRESULT)GetClassLongPtrW(w, GCLP_HBRBACKGROUND);
-  case WM_APP + 1:
-    refresh(&buffers[a]);
+  }
+  case WM_SETTINGCHANGE:
+  case WM_THEMECHANGED:
+    if (board)
+      syncTheme(w);
+    break;
+  case WM_DPICHANGED: {
+    RECT *r = (void *)b;
+    SetWindowPos(w, NULL, r->left, r->top, r->right - r->left,
+                 r->bottom - r->top, SWP_NOZORDER);
+    decorate(w);
+    return 0;
+  }
+  case WM_SIZE:
+    InterlockedExchange(&minimized, a == SIZE_MINIMIZED);
+    if (a != SIZE_MINIMIZED)
+      layout(w);
+    return 0;
+  case WM_ERASEBKGND: {
+    RECT r;
+    GetClientRect(w, &r);
+    FillRect((HDC)a, &r,
+             baseBrush ? baseBrush : GetSysColorBrush(COLOR_WINDOW));
+    return 1;
+  }
+  case WM_PAINT: {
+    PAINTSTRUCT ps;
+    HDC dc = BeginPaint(w, &ps);
+    RECT r;
+    GetClientRect(w, &r);
+    int x = display.v[RIGHT] ? r.right - scale(w, 166) : 0;
+    int sz = scale(w, 34);
+    DrawIconEx(dc, x + scale(w, 16), scale(w, 12),
+               LoadIconW(GetModuleHandleW(NULL), MAKEINTRESOURCEW(1)), sz, sz,
+               0, NULL, DI_NORMAL);
+    SelectObject(dc, boldFont);
+    SetBkMode(dc, TRANSPARENT);
+    SetTextColor(dc, color(ACCENT));
+    TextOutW(dc, x + scale(w, 60), scale(w, 17), L"I R I S", 7);
+    EndPaint(w, &ps);
+    return 0;
+  }
+  case WM_DRAWITEM:
+    if (a) {
+      button((void *)b);
+      return TRUE;
+    }
+    break;
+  case WM_CTLCOLOREDIT:
+  case WM_CTLCOLORSTATIC: {
+    int header = (HWND)b == summary;
+    SetTextColor((HDC)a, color(header ? ACCENT : TEXT));
+    SetBkColor((HDC)a, color(header ? BACK : PANEL));
+    return (LRESULT)(header ? baseBrush : panelBrush);
+  }
+  case WM_APP + 2:
+    decorate(w);
+    return 0;
+  case WM_APP + 1: {
+    Sample *s = buffers + a;
+    float readings[] = {(float)s->cpu, (float)s->ram, (float)s->disk,
+                        (float)s->net, (float)s->gpu, (float)s->n};
+    record(&history, readings);
+    refresh(s);
+    if (!page)
+      InvalidateRect(board, NULL, FALSE);
+    if (page == 2) {
+      int line = (int)SendMessageW(report, EM_GETFIRSTVISIBLELINE, 0, 0);
+      SetWindowTextW(report, s->report);
+      SendMessageW(report, EM_LINESCROLL, 0, line);
+    }
     SetEvent(ready);
     return 0;
+  }
+  case WM_CONTEXTMENU:
+    if ((HWND)a == table) {
+      POINT p;
+      GetCursorPos(&p);
+      TrackPopupMenu(processMenu, TPM_RIGHTBUTTON, p.x, p.y, 0, w, NULL);
+      return 0;
+    }
+    break;
   case WM_NOTIFY: {
     NMHDR *h = (NMHDR *)b;
+    if (h->hwndFrom != table)
+      break;
+    if (h->code == NM_CUSTOMDRAW) {
+      NMLVCUSTOMDRAW *d = (void *)b;
+      if (d->nmcd.dwDrawStage == CDDS_PREPAINT)
+        return CDRF_NOTIFYITEMDRAW;
+      if (d->nmcd.dwDrawStage == CDDS_ITEMPREPAINT) {
+        d->clrText = color(TEXT);
+        d->clrTextBk = color(d->nmcd.dwItemSpec % 2 ? PANEL : BACK);
+        return CDRF_NOTIFYSUBITEMDRAW;
+      }
+      if (d->nmcd.dwDrawStage == (CDDS_ITEMPREPAINT | CDDS_SUBITEM)) {
+        if (d->iSubItem == 3 || d->iSubItem == 4)
+          d->clrText = color(d->iSubItem == 3 ? CPU : RAM);
+      }
+      return CDRF_DODEFAULT;
+    }
+    if (h->code == LVN_KEYDOWN && prefs.tree &&
+        ((NMLVKEYDOWN *)h)->wVKey == VK_SPACE) {
+      fold(table);
+      refresh(live);
+    }
     if (h->code == LVN_GETDISPINFOW)
       cell(&((NMLVDISPINFOW *)b)->item);
     if (h->code == LVN_COLUMNCLICK) {
@@ -235,19 +692,34 @@ static LRESULT CALLBACK proc(HWND w, UINT m, WPARAM a, LPARAM b) {
       InterlockedExchange(&interval, id == 30 ? 500 : id == 31 ? 1000 : 3000);
       SetEvent(wake);
     }
-    if (id == 33) {
-      static COLORREF custom[16];
-      CHOOSECOLORW c = {sizeof c};
-      c.hwndOwner = w;
-      c.lpCustColors = custom;
-      c.rgbResult = accent;
-      c.Flags = CC_RGBINIT | CC_FULLOPEN;
-      if (ChooseColorW(&c)) {
-        accent = c.rgbResult;
-        InvalidateRect(summary, NULL, TRUE);
-      }
+    if (id == 33 || id == 105 || id == 106) {
+      page = 0;
+      layout(w);
+      studio(w, id == 106);
     }
-    if (id > 40 && id < 49) {
+    if (id == 34 && prefs.tree) {
+      fold(table);
+      refresh(live);
+    }
+    if (id == 77) {
+      prefs.tree = !prefs.tree;
+      SetWindowTextW(treeBtn,
+                     prefs.tree ? L"Tree view: on" : L"Tree view: off");
+      refresh(live);
+    }
+    if (id >= 100 && id <= 102) {
+      page = id - 100;
+      if (page == 2 && live)
+        SetWindowTextW(report, live->report);
+      layout(w);
+      for (int i = 0; i < 3; i++)
+        InvalidateRect(nav[i], NULL, TRUE);
+    }
+    if (id == 103 || id == 104)
+      manage(w, id - 102);
+    if (id == 107)
+      action(w, 0);
+    if (id > 40 && id < 52) {
       int j = id - 40, show = !ListView_GetColumnWidth(table, j);
       ListView_SetColumnWidth(table, j, show ? 100 : 0);
       CheckMenuItem(GetSubMenu(GetMenu(w), 1), id,
@@ -255,7 +727,16 @@ static LRESULT CALLBACK proc(HWND w, UINT m, WPARAM a, LPARAM b) {
     }
     return 0;
   }
+  case WM_CLOSE:
+    saveWindow(w);
+    DestroyWindow(w);
+    return 0;
   case WM_DESTROY:
+    if (table && IsWindow(table)) {
+      HIMAGELIST prior = ListView_SetImageList(table, NULL, LVSIL_SMALL);
+      if (prior)
+        ImageList_Destroy(prior);
+    }
     SetEvent(stop);
     WaitForSingleObject(worker, INFINITE);
     CloseHandle(worker);
@@ -270,23 +751,39 @@ static LRESULT CALLBACK proc(HWND w, UINT m, WPARAM a, LPARAM b) {
 int WINAPI wWinMain(HINSTANCE inst, HINSTANCE prev, PWSTR cmd, int show) {
   (void)prev;
   (void)cmd;
-  INITCOMMONCONTROLSEX controls = {sizeof controls, ICC_LISTVIEW_CLASSES};
+  INITCOMMONCONTROLSEX controls = {sizeof controls,
+                                   ICC_LISTVIEW_CLASSES | ICC_BAR_CLASSES};
   InitCommonControlsEx(&controls);
+  CoInitializeEx(NULL, COINIT_APARTMENTTHREADED);
+  loadPrefs();
+  interval = prefs.interval;
   WNDCLASSW wc = {0};
+  wc.hInstance = inst;
+  wc.lpszClassName = L"IrisBoard";
+  wc.lpfnWndProc = chartProc;
+  wc.hCursor = LoadCursorW(NULL, IDC_ARROW);
+  if (!RegisterClassW(&wc))
+    return 1;
   wc.hInstance = inst;
   wc.lpszClassName = L"IrisMonitor";
   wc.lpfnWndProc = proc;
   wc.hIcon = LoadIconW(inst, MAKEINTRESOURCEW(1));
   wc.hCursor = LoadCursorW(NULL, IDC_ARROW);
-  wc.hbrBackground = CreateSolidBrush(bg);
+  wc.hbrBackground = NULL;
   if (!RegisterClassW(&wc))
     return 1;
-  HWND w =
-      CreateWindowW(wc.lpszClassName, L"Iris    /    See beneath the surface.",
-                    WS_OVERLAPPEDWINDOW, CW_USEDEFAULT, CW_USEDEFAULT, 1100,
-                    720, NULL, NULL, inst, NULL);
+  HWND w = CreateWindowW(
+      wc.lpszClassName, L"Iris    /    See beneath the surface.",
+      WS_OVERLAPPEDWINDOW | WS_CLIPCHILDREN, CW_USEDEFAULT, CW_USEDEFAULT,
+      prefs.rect[2], prefs.rect[3], NULL, NULL, inst, NULL);
   if (!w)
     return 1;
+  RECT target = {prefs.rect[0], prefs.rect[1], prefs.rect[0] + prefs.rect[2],
+                 prefs.rect[1] + prefs.rect[3]};
+  if ((prefs.rect[0] || prefs.rect[1]) &&
+      MonitorFromRect(&target, MONITOR_DEFAULTTONULL))
+    SetWindowPos(w, NULL, target.left, target.top, 0, 0,
+                 SWP_NOSIZE | SWP_NOZORDER);
   ShowWindow(w, show);
   MSG msg;
   while (GetMessageW(&msg, NULL, 0, 0) > 0) {
@@ -295,5 +792,10 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE prev, PWSTR cmd, int show) {
       DispatchMessageW(&msg);
     }
   }
+  DeleteObject(uiFont);
+  DeleteObject(boldFont);
+  DeleteObject(baseBrush);
+  DeleteObject(panelBrush);
+  CoUninitialize();
   return 0;
 }

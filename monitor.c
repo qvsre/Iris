@@ -2,6 +2,31 @@
 #include <psapi.h>
 #include <strsafe.h>
 #include <tlhelp32.h>
+static void identity(HANDLE h, Row *r) {
+  USHORT process = 0, native = 0;
+  if (IsWow64Process2(h, &process, &native)) {
+    USHORT a = process ? process : native;
+    StringCchCopyW(r->arch, 16,
+                   a == IMAGE_FILE_MACHINE_AMD64   ? L"x64"
+                   : a == IMAGE_FILE_MACHINE_I386  ? L"x86"
+                   : a == IMAGE_FILE_MACHINE_ARM64 ? L"ARM64"
+                                                   : L"Other");
+  }
+  HANDLE token;
+  if (OpenProcessToken(h, TOKEN_QUERY, &token)) {
+    DWORD len = 0;
+    BYTE buffer[512];
+    if (GetTokenInformation(token, TokenUser, buffer, sizeof buffer, &len)) {
+      wchar_t domain[256];
+      DWORD n = 96, d = 256;
+      SID_NAME_USE use;
+      if (!LookupAccountSidW(NULL, ((TOKEN_USER *)buffer)->User.Sid, r->user,
+                             &n, domain, &d, &use))
+        r->user[0] = 0;
+    }
+    CloseHandle(token);
+  }
+}
 static uint64_t ticks(FILETIME f) {
   return ((uint64_t)f.dwHighDateTime << 32) | f.dwLowDateTime;
 }
@@ -48,6 +73,7 @@ int sample(Sample *s, const Sample *p) {
       PROCESS_MEMORY_COUNTERS_EX mem = {0};
       IO_COUNTERS io;
       if (times(h, r)) {
+        identity(h, r);
         DWORD count;
         if (GetProcessHandleCount(h, &count))
           r->handles = count;
@@ -61,6 +87,9 @@ int sample(Sample *s, const Sample *p) {
         for (int j = 0; j < p->n; j++)
           if (same(r, p->rows + j)) {
             const Row *old = p->rows + j;
+            r->samples = min(15, old->samples);
+            memcpy(r->recent, old->recent + old->samples - r->samples,
+                   r->samples * sizeof(double));
             r->cpu = delta(r->time, old->time, dt, 100);
             if (r->cpu > 100)
               r->cpu = 100;
@@ -69,9 +98,12 @@ int sample(Sample *s, const Sample *p) {
             break;
           }
       }
+      if (r->cpu >= 0)
+        r->recent[r->samples++] = r->cpu;
       CloseHandle(h);
     } while (s->n < LIMIT && Process32NextW(list, &e));
   CloseHandle(list);
+  telemetry(s);
   return s->n != 0;
 }
 typedef struct {
@@ -113,7 +145,7 @@ void inspect(HWND w, Row r, int action) {
       action ? L"This can disrupt applications or lose unsaved work. Continue?"
              : L"");
   if (!action) {
-    MessageBoxW(w, msg, verbs[0], MB_OK);
+    details(w, h, &r, path);
     goto done;
   }
   if (MessageBoxW(w, msg, verbs[action],

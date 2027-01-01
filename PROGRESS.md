@@ -1,6 +1,6 @@
-# Initial development build
-Implemented a native virtual list, background double-buffered sampling, CPU and memory summary, filtering, sorting, basic inspection and guarded process actions. The flat C source layout keeps the model independent of Win32.
+# Iris 0.2 preview
+C17 handles monitoring, settings, layout, security checks and native controls. The C-compatible visual.cpp bridge owns Direct2D, DirectWrite, DXGI and WIC COM resources. The sampler owns PDH and IP Helper data. The UI consumes immutable double-buffered samples and keeps up to 600 history points per chart.
 
-Linux CTest passed. Zig 0.13 cross-compilation produced a Windows x64 GUI binary. Interactive Windows testing and security review remain outstanding. Next verify process churn, denied access and shutdown on Windows with disposable fixtures.
+Local Windows x64 cross-build and Linux model and theme tests passed. Windows CI records build and installer results separately. Windows 11 interactive acceptance, assistive technology, hardware-specific counters and device-loss recovery require further validation.
 
-Remaining scope includes Direct2D and DirectWrite charts, PDH, DXGI, storage and network telemetry, tree navigation, extended inspector and signatures, services, startup management, hardware inventory, persistent validated JSON, theme and layout editors, DPI and accessibility work, profiling and broader automated coverage.
+Current limits include 8192 process rows, 48 tree levels, four named layouts, three gradient stops, five font choices, local image previews and current-user Run string entries. The graphics chart displays peak process-engine utilization. GPU temperature, per-adapter usage histories, process command lines, arbitrary font selection, native backdrops and a complete accessibility audit are outstanding. No automatic elevation, network theme assets, analytics or update service.

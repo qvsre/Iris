@@ -21,17 +21,18 @@ Function .onInit
     MessageBox MB_ICONSTOP "Iris requires 64-bit Windows."
     Abort
   ${EndIf}
-  MessageBox MB_OKCANCEL|MB_ICONINFORMATION "Install Iris 0.1 preview for your Windows account? Close any running copy of Iris first." /SD IDOK IDOK +2
+  MessageBox MB_OKCANCEL|MB_ICONINFORMATION "Install Iris 0.2 preview for your Windows account? Close any running copy of Iris first." /SD IDOK IDOK +2
   Abort
 FunctionEnd
 Section
   SetShellVarContext current
   SetOutPath "$INSTDIR"
   File "Iris.exe"
+  File "THIRD_PARTY_NOTICES.md"
   WriteUninstaller "$INSTDIR\Uninstall.exe"
   CreateShortcut "$SMPROGRAMS\Iris.lnk" "$INSTDIR\Iris.exe"
   WriteRegStr HKCU "${KEY}" "DisplayName" "Iris"
-  WriteRegStr HKCU "${KEY}" "DisplayVersion" "0.1.0"
+  WriteRegStr HKCU "${KEY}" "DisplayVersion" "0.2.0"
   WriteRegStr HKCU "${KEY}" "Publisher" "Dolores"
   WriteRegStr HKCU "${KEY}" "DisplayIcon" "$INSTDIR\Iris.exe"
   WriteRegStr HKCU "${KEY}" "UninstallString" '"$INSTDIR\Uninstall.exe"'
@@ -46,6 +47,7 @@ Section "Uninstall"
   Abort
   Delete "$SMPROGRAMS\Iris.lnk"
   DeleteRegKey HKCU "${KEY}"
+  Delete "$INSTDIR\THIRD_PARTY_NOTICES.md"
   Delete "$INSTDIR\Uninstall.exe"
   RMDir "$INSTDIR"
 SectionEnd
