@@ -1,9 +1,11 @@
 #pragma once
 #include "model.h"
+#include "gpu.h"
 #include <windows.h>
 #define LIMIT 8192
 typedef struct {
   Row rows[LIMIT];
+  Graphics graphics;
   int n;
   double cpu, ram;
   double disk, net, gpu;

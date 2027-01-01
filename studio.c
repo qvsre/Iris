@@ -1,4 +1,5 @@
 #include "studio.h"
+#include "access.h"
 #include <commctrl.h>
 #include <commdlg.h>
 #include <shlobj.h>
@@ -226,6 +227,7 @@ static void update(HWND d) {
     else
       StringCchPrintfW(val, 90, L"%ls\r\n%d", names[k], v);
     SetDlgItemTextW(d, 205, val);
+    accessible(GetDlgItem(d, 206), val);
     int selected = -1;
     for (int i = 0; i < 5; i++) {
       Settings model = prefs;
@@ -320,6 +322,13 @@ static INT_PTR CALLBACK dialog(HWND d, UINT m, WPARAM a, LPARAM b) {
     for (int i = 0; i < 7; i++)
       SEND(i < 4 ? 224 : 225, CB_ADDSTRING, 0, widths[i]);
     SEND(222, EM_SETLIMITTEXT, 31, 0);
+    accessible(GetDlgItem(d, 201), L"Theme palette");
+    accessible(GetDlgItem(d, 204), L"Appearance property");
+    accessible(GetDlgItem(d, 224), L"Widget width");
+    accessible(GetDlgItem(d, 225), L"Chart style");
+    accessible(GetDlgItem(d, 223), L"Widgets in display order");
+    accessible(GetDlgItem(d, 221), L"Saved layout");
+    accessible(GetDlgItem(d, 222), L"Layout name");
     update(d);
     RECT r, wr;
     GetWindowRect(w, &r);

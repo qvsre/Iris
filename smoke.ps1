@@ -82,6 +82,20 @@ try {
   [void][IrisUI]::SendMessage([IrisUI]::GetDlgItem($win,75),13,32768,$details)
   if ($details.ToString() -notmatch 'NETWORK' -or $details.ToString() -notmatch 'STORAGE') { throw 'No system report' }
   Invoke-IrisControl 100
+  Invoke-IrisControl 108
+  $adapter = [IrisUI]::GetDlgItem($win,78)
+  if (!$adapter.ToInt64() -or [IrisUI]::SendMessage($adapter,0x146,0,$null).ToInt32() -lt 1) { throw 'Missing GPU picker or no-adapter fallback' }
+  $gpuReport=[Text.StringBuilder]::new(2048)
+  [void][IrisUI]::SendMessage([IrisUI]::GetDlgItem($win,75),13,2048,$gpuReport)
+  if ($gpuReport.ToString() -notmatch 'Temperature|Graphics unavailable') { throw 'Missing temperature or unavailable state' }
+  if ($gpuReport.ToString() -match 'Graphics unavailable') { Write-Host 'DXGI reports no hardware GPU on this runner' }
+  $snapshot=Open-IrisDialog 35
+  $values=[Text.StringBuilder]::new(16384)
+  [void][IrisUI]::SendMessage([IrisUI]::GetDlgItem($snapshot,262),13,16384,$values)
+  if ($values.ToString() -notmatch 'Processor' -or $values.ToString() -notmatch 'GPU') { throw 'Missing chart text alternative' }
+  Exit-IrisDialog $snapshot 2
+  Write-Host 'GPU navigation and readable chart values passed'
+  Invoke-IrisControl 100
   foreach ($id in 103,104,106) {
     $dlg=Open-IrisDialog $id
     $item = if ($id -eq 106) {223} else {242}

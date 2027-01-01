@@ -73,6 +73,8 @@ static void engines(Sample *s, int id) {
       if (items[i].FmtValue.CStatus > 1)
         continue;
       double value = items[i].FmtValue.doubleValue;
+      if (id != 3)
+        gpuCounter(&s->graphics, items[i].szName, id, value);
       if (id >= 7) {
         if (shown++ < 16)
           INFO(L"%ls    %ls %.1f MiB\r\n", items[i].szName,
@@ -218,6 +220,7 @@ static void inventory(wchar_t *out, size_t cap) {
 void telemetry(Sample *s) {
   static wchar_t hardware[4096];
   s->gpu = s->disk = s->net = -1;
+  pollAdapters(&s->graphics);
   s->report[0] = 0;
   if (!*hardware)
     inventory(hardware, 4096);
@@ -280,7 +283,20 @@ void telemetry(Sample *s) {
   }
   if (s->gpu < 0)
     INFO(L"No GPU counters reported by the driver.\r\n");
-  INFO(L"Temperature unavailable through the current adapter interfaces.\r\n");
+  for (int i = 0; i < s->graphics.count; i++) {
+    const Adapter *a = s->graphics.device + i;
+    if (a->value[0] > s->gpu)
+      s->gpu = a->value[0];
+    INFO(L"GPU %d    %ls    ", i, a->name);
+    if (a->value[1] >= 0)
+      INFO(L"%.1f \x00b0"
+           "C\r\n",
+           a->value[1]);
+    else
+      INFO(L"Temperature unavailable from driver.\r\n");
+  }
+  if (!s->graphics.count)
+    INFO(L"No hardware graphics adapter reported by DXGI.\r\n");
 }
 typedef struct {
   wchar_t name[260], line[600], info[2048];

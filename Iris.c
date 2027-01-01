@@ -1,4 +1,5 @@
 #include "monitor.h"
+#include "access.h"
 #include <commctrl.h>
 #include <commdlg.h>
 #include <stdlib.h>
@@ -13,7 +14,7 @@ static int n, col = 4, dir = -1;
 #include <dwmapi.h>
 #include <shellapi.h>
 #include <windowsx.h>
-static HWND board, report, nav[8], treeBtn;
+static HWND board, report, nav[9], treeBtn;
 static HBRUSH baseBrush, panelBrush;
 static HFONT uiFont, boldFont;
 static int page, hot = -1, drag = -1, focusCard = -1, resizing;
@@ -98,6 +99,153 @@ static void exchange(int from, int to) {
       l->order[j] = from;
   }
 }
+static HWND picker;
+static GpuHistory traces;
+static int mapping[GPU_LIMIT], choice;
+static uint64_t selectedLuid;
+static History emptyGraph;
+static const wchar_t *metrics[] = {L"GPU utilization", L"Temperature",
+                                   L"Dedicated memory", L"Shared memory"};
+static History *currentHistory(void) {
+  if (page != 3)
+    return &history;
+  if (!live || choice < 0 || choice >= live->graphics.count ||
+      mapping[choice] < 0)
+    return &emptyGraph;
+  return &traces.series[mapping[choice]];
+}
+static void updateDevices(Sample *s) {
+  Graphics *g = &s->graphics;
+  int changed = !live || live->graphics.count != g->count;
+  for (int i = 0; i < g->count; i++) {
+    mapping[i] = gpuStore(&traces, g, i);
+    if (!changed && live->graphics.device[i].luid != g->device[i].luid)
+      changed = 1;
+  }
+  if (!changed)
+    return;
+  SendMessageW(picker, CB_RESETCONTENT, 0, 0);
+  choice = 0;
+  for (int i = 0; i < g->count; i++) {
+    Adapter *d = g->device + i;
+    wchar_t label[180];
+    StringCchPrintfW(label, 180, L"GPU %d    /    %ls", i, d->name);
+    SendMessageW(picker, CB_ADDSTRING, 0, (LPARAM)label);
+    if (d->luid == selectedLuid)
+      choice = i;
+  }
+  if (g->count)
+    selectedLuid = g->device[choice].luid;
+  else
+    SendMessageW(picker, CB_ADDSTRING, 0, (LPARAM)L"No hardware GPU detected");
+  SendMessageW(picker, CB_SETCURSEL, choice, 0);
+  EnableWindow(picker, g->count > 0);
+}
+static void describeMetric(wchar_t *out, size_t cap, const History *h,
+                           int index, int gpu, int range) {
+  const wchar_t *name = gpu ? metrics[index] : cards[index];
+  const wchar_t *unit = gpu          ? (index == 0   ? L"%"
+                                        : index == 1 ? L" degrees Celsius"
+                                                     : L" MiB")
+                        : index == 5 ? L""
+                        : (index == 2 || index == 3) ? L" MiB/s"
+                                                     : L"%";
+  float last =
+      h->count ? h->data[index][(h->next + MAXSAMPLES - 1) % MAXSAMPLES] : -1;
+  float low = 1e30f, high = -1;
+  int limit = min(h->count, display.v[HISTORY] * 1000 / display.interval);
+  for (int j = 0; j < limit; j++) {
+    float x = h->data[index][(h->next + MAXSAMPLES - j - 1) % MAXSAMPLES];
+    if (x >= 0) {
+      if (x < low)
+        low = x;
+      if (x > high)
+        high = x;
+    }
+  }
+  if (last < 0)
+    StringCchPrintfW(out, cap, L"%ls unavailable", name);
+  else
+    StringCchPrintfW(out, cap, L"%ls   %.2f%ls", name, last, unit);
+  if (range && high >= 0) {
+    wchar_t tail[120];
+    StringCchPrintfW(tail, 120, L"    (min %.2f, max %.2f)", low, high);
+    StringCchCatW(out, cap, tail);
+  }
+}
+static void announce(void) {
+  int gpu = page == 3;
+  if (focusCard < 0 || focusCard >= (gpu ? 4 : 6))
+    return;
+  wchar_t name[300];
+  describeMetric(name, 300, currentHistory(), focusCard, gpu, 0);
+  StringCchCatW(name, 300,
+                L". Arrow keys change chart. Control R reads all values.");
+  SetWindowTextW(board, name);
+  accessible(board, name);
+}
+static void gpuText(void) {
+  if (GetFocus() == report)
+    return;
+  wchar_t text[1600] = L"";
+  History *h = currentHistory();
+  if (!h->count)
+    StringCchCopyW(
+        text, 1600,
+        L"Graphics unavailable. Windows did not report a hardware adapter.");
+  else {
+    for (int i = 0; i < 4; i++) {
+      wchar_t line[240];
+      describeMetric(line, 240, h, i, 1, 0);
+      StringCchCatW(text, 1600, line);
+      StringCchCatW(text, 1600, i % 2 ? L"\r\n" : L"      ");
+    }
+    if (h->data[1][(h->next + MAXSAMPLES - 1) % MAXSAMPLES] < 0)
+      StringCchCatW(text, 1600,
+                    L"No temperature sensor reported by this driver. ");
+    StringCchCatW(text, 1600, L"Ctrl+R opens a reading snapshot.");
+  }
+  SetWindowTextW(report, text);
+}
+static INT_PTR CALLBACK readings(HWND d, UINT m, WPARAM a, LPARAM b) {
+  (void)b;
+  if (m == WM_CLOSE ||
+      (m == WM_COMMAND && (LOWORD(a) == IDCANCEL || LOWORD(a) == IDOK))) {
+    EndDialog(d, 0);
+    return TRUE;
+  }
+  if (m == WM_INITDIALOG || (m == WM_COMMAND && LOWORD(a) == 263)) {
+    wchar_t text[16384] = L"Overview\r\n", line[260];
+    for (int i = 0; i < CARDS; i++) {
+      describeMetric(line, 260, &history, i, 0, 1);
+      StringCchCatW(text, 16384, line);
+      StringCchCatW(text, 16384, L"\r\n");
+    }
+    if (!live || !live->graphics.count)
+      StringCchCatW(text, 16384, L"\r\nNo hardware GPU reported by Windows.");
+    if (live)
+      for (int j = 0; j < live->graphics.count; j++) {
+        if (mapping[j] < 0)
+          continue;
+        StringCchPrintfW(line, 260, L"\r\nGPU %d    %ls\r\n", j,
+                         live->graphics.device[j].name);
+        StringCchCatW(text, 16384, line);
+        for (int i = 0; i < 4; i++) {
+          describeMetric(line, 260, traces.series + mapping[j], i, 1, 1);
+          StringCchCatW(text, 16384, line);
+          StringCchCatW(text, 16384, L"\r\n");
+        }
+      }
+    SetDlgItemTextW(d, 262, text);
+    HWND control = GetDlgItem(d, 262);
+    accessible(control, L"Chart readings, current values and ranges");
+    SetFocus(control);
+    SendMessageW(control, EM_SETSEL, 0, 0);
+    return FALSE;
+  }
+  return FALSE;
+}
+
 static LRESULT CALLBACK chartProc(HWND w, UINT msg, WPARAM a, LPARAM b) {
   POINT pt = {GET_X_LPARAM(b), GET_Y_LPARAM(b)};
   HWND owner = GetParent(w);
@@ -108,8 +256,8 @@ static LRESULT CALLBACK chartProc(HWND w, UINT msg, WPARAM a, LPARAM b) {
   case WM_PAINT: {
     PAINTSTRUCT ps;
     HDC dc = BeginPaint(w, &ps);
-    int ok = paintBoard(w, &display, &history, hit, wallpaper, hot,
-                        GetFocus() == w ? focusCard : -1, opacity);
+    int ok = paintBoard(w, &display, currentHistory(), hit, wallpaper, hot,
+                        GetFocus() == w ? focusCard : -1, opacity, page == 3);
     SetPropW(w, L"Iris.Rendered", (HANDLE)(INT_PTR)ok);
     if (!ok) {
       FillRect(dc, &ps.rcPaint, baseBrush);
@@ -123,25 +271,52 @@ static LRESULT CALLBACK chartProc(HWND w, UINT msg, WPARAM a, LPARAM b) {
   }
   case WM_SETFOCUS:
   case WM_KILLFOCUS:
-    if (focusCard < 0)
+    if (focusCard < 0 || focusCard >= (page == 3 ? 4 : 6))
       focusCard = 0;
+    if (msg == WM_SETFOCUS) {
+      if (page != 3 && !display.layouts[display.slot].width[focusCard])
+        for (int j = 0; j < 6; j++) {
+          int k = display.layouts[display.slot].order[j];
+          if (display.layouts[display.slot].width[k]) {
+            focusCard = k;
+            break;
+          }
+        }
+      announce();
+    }
     InvalidateRect(w, NULL, FALSE);
     return 0;
   case WM_GETDLGCODE:
     return DLGC_WANTARROWS;
   case WM_KEYDOWN:
     if (a == VK_LEFT || a == VK_UP || a == VK_RIGHT || a == VK_DOWN) {
-      int next = (focusCard + ((a == VK_LEFT || a == VK_UP) ? 5 : 1)) % 6;
-      if (GetKeyState(VK_CONTROL) < 0) {
+      int step = (a == VK_LEFT || a == VK_UP) ? -1 : 1, next = focusCard;
+      if (page == 3)
+        next = (focusCard + 4 + step) % 4;
+      else {
+        Layout *l = display.layouts + display.slot;
+        int pos = 0;
+        while (pos < 6 && l->order[pos] != focusCard)
+          pos++;
+        for (int j = 0; j < 6; j++) {
+          pos = (pos + 6 + step) % 6;
+          if (l->width[l->order[pos]]) {
+            next = l->order[pos];
+            break;
+          }
+        }
+      }
+      if (page != 3 && GetKeyState(VK_CONTROL) < 0) {
         exchange(focusCard, next);
         syncTheme(owner);
         savePrefs();
-      }
-      focusCard = next;
+      } else
+        focusCard = next;
+      announce();
       InvalidateRect(w, NULL, FALSE);
       return 0;
     }
-    if (a == VK_SPACE) {
+    if (a == VK_SPACE && page != 3) {
       studio(owner, 1);
       return 0;
     }
@@ -156,7 +331,8 @@ static LRESULT CALLBACK chartProc(HWND w, UINT msg, WPARAM a, LPARAM b) {
         SetTimer(w, 1, 16, NULL);
       InvalidateRect(w, NULL, FALSE);
     }
-    if (i >= 0 && pt.x >= hit[i].right - 20 && pt.y >= hit[i].bottom - 20)
+    if (page != 3 && i >= 0 && pt.x >= hit[i].right - 20 &&
+        pt.y >= hit[i].bottom - 20)
       SetCursor(LoadCursor(NULL, IDC_SIZEWE));
     else if (drag >= 0)
       SetCursor(LoadCursor(NULL, IDC_SIZEALL));
@@ -177,6 +353,12 @@ static LRESULT CALLBACK chartProc(HWND w, UINT msg, WPARAM a, LPARAM b) {
   case WM_LBUTTONDOWN:
     if (i >= 0) {
       SetFocus(w);
+      focusCard = i;
+      announce();
+      if (page == 3) {
+        InvalidateRect(w, NULL, FALSE);
+        return 0;
+      }
       start = pt;
       drag = focusCard = i;
       resizing = pt.x >= hit[i].right - 20 && pt.y >= hit[i].bottom - 20;
@@ -202,7 +384,8 @@ static LRESULT CALLBACK chartProc(HWND w, UINT msg, WPARAM a, LPARAM b) {
     drag = -1;
     return 0;
   case WM_CONTEXTMENU:
-    studio(owner, 1);
+    if (page != 3)
+      studio(owner, 1);
     return 0;
   case WM_DESTROY:
     RemovePropW(w, L"Iris.Rendered");
@@ -222,15 +405,19 @@ static void layout(HWND w) {
       row = scale(w, 39);
   int right = display.v[RIGHT], x = right ? gap : side + gap,
       y = right ? width - side : 0, cw = max(50, width - side - 2 * gap);
-  for (int i = 0; i < 8; i++)
+  for (int i = 0; i < 9; i++)
     MoveWindow(nav[i], y + gap / 2, top + (row + 4) * i, side - gap, row, TRUE);
   MoveWindow(summary, x, scale(w, 17), max(20, cw - scale(w, 100)),
              scale(w, 35), TRUE);
   MoveWindow(pauseBtn, x + cw - scale(w, 92), scale(w, 12), scale(w, 92),
              scale(w, 32), TRUE);
-  int graph = page == 0 ? max(140, (height - top) * 50 / 100) : 0;
-  MoveWindow(board, x, top, cw, graph, TRUE);
-  ShowWindow(board, page == 0 ? SW_SHOW : SW_HIDE);
+  int graph = page == 3   ? max(140, height - top - scale(w, 182))
+              : page == 0 ? max(140, (height - top) * 50 / 100)
+                          : 0;
+  MoveWindow(picker, x, top, cw, scale(w, 260), TRUE);
+  ShowWindow(picker, page == 3 ? SW_SHOW : SW_HIDE);
+  MoveWindow(board, x, top + (page == 3 ? scale(w, 43) : 0), cw, graph, TRUE);
+  ShowWindow(board, page == 3 || page == 0 ? SW_SHOW : SW_HIDE);
   int bar = top + graph + gap / 2;
   MoveWindow(search, x, bar, min(cw / 2, scale(w, 365)), scale(w, 32), TRUE);
   MoveWindow(treeBtn, x + min(cw / 2, scale(w, 365)) + gap, bar, scale(w, 150),
@@ -238,11 +425,13 @@ static void layout(HWND w) {
   int grid = bar + scale(w, 42);
   MoveWindow(table, x, grid, cw, max(40, height - grid - gap), TRUE);
   MoveWindow(report, x, top, cw, max(30, height - top - gap), TRUE);
-  int vis = page == 2 ? SW_HIDE : SW_SHOW;
+  if (page == 3)
+    MoveWindow(report, x, top + graph + scale(w, 49), cw, scale(w, 116), TRUE);
+  int vis = page >= 2 ? SW_HIDE : SW_SHOW;
   ShowWindow(table, vis);
   ShowWindow(search, vis);
   ShowWindow(treeBtn, vis);
-  ShowWindow(report, page == 2 ? SW_SHOW : SW_HIDE);
+  ShowWindow(report, page >= 2 ? SW_SHOW : SW_HIDE);
   InvalidateRect(w, NULL, TRUE);
 }
 static void decorate(HWND w) {
@@ -288,7 +477,7 @@ static void decorate(HWND w) {
   RedrawWindow(w, NULL, NULL, RDW_INVALIDATE | RDW_ERASE | RDW_ALLCHILDREN);
 }
 static void button(DRAWITEMSTRUCT *d) {
-  int active = d->CtlID == 100 + (UINT)page;
+  int active = d->CtlID == (page == 3 ? 108 : 100 + (UINT)page);
   RECT r = d->rcItem;
   HDC dc = d->hDC;
   wchar_t label[100];
@@ -308,8 +497,19 @@ static void button(DRAWITEMSTRUCT *d) {
   SelectObject(dc, uiFont);
   r.left += 12;
   DrawTextW(dc, label, -1, &r, DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
-  if (d->itemState & ODS_FOCUS)
-    DrawFocusRect(dc, &d->rcItem);
+  if (active) {
+    RECT marker = {3, 6, 7, r.bottom - 6};
+    HBRUSH mark = CreateSolidBrush(color(ACCENT));
+    FillRect(dc, &marker, mark);
+    DeleteObject(mark);
+  }
+  if (d->itemState & ODS_FOCUS) {
+    RECT focus = d->rcItem;
+    InflateRect(&focus, -2, -2);
+    HBRUSH ring = CreateSolidBrush(color(TEXT));
+    FrameRect(dc, &focus, ring);
+    DeleteObject(ring);
+  }
 }
 static void saveWindow(HWND w) {
   WINDOWPLACEMENT p = {sizeof p};
@@ -489,7 +689,7 @@ static LRESULT CALLBACK proc(HWND w, UINT m, WPARAM a, LPARAM b) {
   case WM_CREATE: {
     const wchar_t *buttons[] = {L"&Overview", L"&Processes", L"&System",
                                 L"Ser&vices", L"Start&up",   L"&Appearance",
-                                L"&Layouts",  L"&Inspect"};
+                                L"&Layouts",  L"&Inspect",   L"&Graphics"};
 
     summary = CreateWindowW(L"STATIC", L"IRIS    /    Sampling...",
                             WS_CHILD | WS_VISIBLE, 16, 16, 900, 30, w, NULL,
@@ -521,15 +721,25 @@ static LRESULT CALLBACK proc(HWND w, UINT m, WPARAM a, LPARAM b) {
                             prefs.tree ? L"Tree view: on" : L"Tree view: off",
                             WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_OWNERDRAW,
                             0, 0, 0, 0, w, (HMENU)77, NULL, NULL);
-    for (int i = 0; i < 8; i++)
+    for (int i = 0; i < 9; i++)
       nav[i] =
           CreateWindowW(L"BUTTON", buttons[i],
                         WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_OWNERDRAW, 0, 0,
                         0, 0, w, (HMENU)(INT_PTR)(100 + i), NULL, NULL);
-    if (!board || !report || !treeBtn)
+    picker =
+        CreateWindowW(L"COMBOBOX", NULL,
+                      WS_CHILD | WS_TABSTOP | CBS_DROPDOWNLIST | WS_VSCROLL, 0,
+                      0, 0, 0, w, (HMENU)78, NULL, NULL);
+    if (!board || !report || !treeBtn || !picker)
       return -1;
     if (!table || !search || !summary || !pauseBtn)
       return -1;
+    accessible(search, L"Search processes by name or PID");
+    accessible(table, L"Running processes");
+    accessible(report, L"System and graphics details");
+    accessible(picker, L"Graphics adapter");
+    accessible(board, L"Resource history. Use arrow keys to explore or Control "
+                      L"R to read all values.");
     ListView_SetExtendedListViewStyle(table, LVS_EX_FULLROWSELECT |
                                                  LVS_EX_DOUBLEBUFFER |
                                                  LVS_EX_HEADERDRAGDROP);
@@ -554,6 +764,9 @@ static LRESULT CALLBACK proc(HWND w, UINT m, WPARAM a, LPARAM b) {
     AppendMenuW(v, 0, 31, L"1 second");
     AppendMenuW(v, 0, 32, L"3 seconds");
     AppendMenuW(v, 0, 33, L"Appearance...");
+    AppendMenuW(v, 0, 35, L"Chart &readings...\tCtrl+R");
+    AppendMenuW(v, 0, 108, L"&Graphics\tCtrl+G");
+    AppendMenuW(v, 0, 36, L"Find process\tCtrl+F");
     processMenu = p;
     AppendMenuW(p, 0, 34, L"Expand or collapse branch");
     for (int j = 1; j < 13; j++)
@@ -661,11 +874,14 @@ static LRESULT CALLBACK proc(HWND w, UINT m, WPARAM a, LPARAM b) {
     Sample *s = buffers + a;
     float readings[] = {(float)s->cpu, (float)s->ram, (float)s->disk,
                         (float)s->net, (float)s->gpu, (float)s->n};
+    updateDevices(s);
     record(&history, readings);
     refresh(s);
-    if (!page)
+    if (page == 3)
+      gpuText();
+    if (!page || page == 3)
       InvalidateRect(board, NULL, FALSE);
-    if (page == 2) {
+    if (page == 2 && GetFocus() != report) {
       int line = (int)SendMessageW(report, EM_GETFIRSTVISIBLELINE, 0, 0);
       SetWindowTextW(report, s->report);
       SendMessageW(report, EM_LINESCROLL, 0, line);
@@ -734,6 +950,7 @@ static LRESULT CALLBACK proc(HWND w, UINT m, WPARAM a, LPARAM b) {
                                                      : 3000;
       InterlockedExchange(&interval, prefs.interval);
       history.count = 0;
+      memset(&traces, 0, sizeof traces);
       SetEvent(wake);
     }
     if (id == 33 || id == 105 || id == 106) {
@@ -751,12 +968,36 @@ static LRESULT CALLBACK proc(HWND w, UINT m, WPARAM a, LPARAM b) {
                      prefs.tree ? L"Tree view: on" : L"Tree view: off");
       refresh(live);
     }
-    if (id >= 100 && id <= 102) {
-      page = id - 100;
+    if (id == 35) {
+      DialogBoxParamW(GetModuleHandleW(NULL), MAKEINTRESOURCEW(260), w,
+                      readings, 0);
+      return 0;
+    }
+    if (id == 36) {
+      page = 1;
+      layout(w);
+      SetFocus(search);
+      SendMessageW(search, EM_SETSEL, 0, -1);
+      return 0;
+    }
+    if (id == 78 && HIWORD(a) == CBN_SELCHANGE && live) {
+      int sel = (int)SendMessageW(picker, CB_GETCURSEL, 0, 0);
+      if (sel >= 0 && sel < live->graphics.count) {
+        choice = sel;
+        selectedLuid = live->graphics.device[sel].luid;
+        gpuText();
+        InvalidateRect(board, NULL, FALSE);
+      }
+    }
+    if ((id >= 100 && id <= 102) || id == 108) {
+      page = id == 108 ? 3 : id - 100;
+      focusCard = 0;
+      if (page == 3)
+        gpuText();
       if (page == 2 && live)
         SetWindowTextW(report, live->report);
       layout(w);
-      for (int i = 0; i < 3; i++)
+      for (int i = 0; i < 9; i++)
         InvalidateRect(nav[i], NULL, TRUE);
     }
     if (id == 103 || id == 104)
@@ -829,13 +1070,22 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE prev, PWSTR cmd, int show) {
     SetWindowPos(w, NULL, target.left, target.top, 0, 0,
                  SWP_NOSIZE | SWP_NOZORDER);
   ShowWindow(w, show);
+  ACCEL shortcuts[] = {
+      {FVIRTKEY | FCONTROL, 'R', 35},  {FVIRTKEY | FCONTROL, 'F', 36},
+      {FVIRTKEY | FCONTROL, 'G', 108}, {FVIRTKEY | FCONTROL, '1', 100},
+      {FVIRTKEY | FCONTROL, '2', 101}, {FVIRTKEY | FCONTROL, '3', 102}};
+  HACCEL keys = CreateAcceleratorTableW(shortcuts, ARRAYSIZE(shortcuts));
   MSG msg;
   while (GetMessageW(&msg, NULL, 0, 0) > 0) {
-    if (!IsDialogMessageW(w, &msg)) {
+    if ((!keys || !TranslateAcceleratorW(w, keys, &msg)) &&
+        !IsDialogMessageW(w, &msg)) {
       TranslateMessage(&msg);
       DispatchMessageW(&msg);
     }
   }
+  if (keys)
+    DestroyAcceleratorTable(keys);
+  endAccess();
   DeleteObject(uiFont);
   DeleteObject(boldFont);
   DeleteObject(baseBrush);

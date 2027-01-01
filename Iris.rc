@@ -1,8 +1,8 @@
 1 ICON "Iris.ico"
 1 24 "Iris.manifest"
 1 VERSIONINFO
-FILEVERSION 0,2,0,0
-PRODUCTVERSION 0,2,0,0
+FILEVERSION 0,3,0,0
+PRODUCTVERSION 0,3,0,0
 FILETYPE 1
 BEGIN
  BLOCK "StringFileInfo"
@@ -12,7 +12,7 @@ BEGIN
  VALUE "CompanyName", "Dolores"
  VALUE "FileDescription", "Iris system monitor"
  VALUE "ProductName", "Iris"
- VALUE "ProductVersion", "0.2.0"
+ VALUE "ProductVersion", "0.3.0"
  END
  END
  BLOCK "VarFileInfo"
@@ -80,4 +80,15 @@ BEGIN
  PUSHBUTTON "Start",244,12,262,100,18
  PUSHBUTTON "Stop",245,117,262,100,18
  DEFPUSHBUTTON "Close",2,350,262,63,18
+END
+
+260 DIALOGEX 0,0,385,256
+STYLE 0x80C800C0
+CAPTION "Iris  /  Readings"
+FONT 10, "Segoe UI"
+BEGIN
+ LTEXT "Chart &values at the time of refresh",261,12,10,355,13
+ EDITTEXT 262,12,26,361,190,0x50A10844
+ PUSHBUTTON "&Refresh",263,12,226,74,19
+ DEFPUSHBUTTON "Close",2,300,226,73,19
 END

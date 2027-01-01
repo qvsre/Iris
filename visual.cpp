@@ -123,7 +123,7 @@ static bool init(HWND window, const int *v, UINT w, UINT h) {
   return true;
 }
 int paintBoard(HWND win, const Settings *s, const History *hist, RECT *hit,
-               const wchar_t *file, int hot, int focus, float alpha) {
+               const wchar_t *file, int hot, int focus, float alpha, int gpu) {
   RECT rc;
   GetClientRect(win, &rc);
   float w = (float)rc.right, h = (float)rc.bottom;
@@ -159,8 +159,16 @@ int paintBoard(HWND win, const Settings *s, const History *hist, RECT *hit,
     rt->DrawBitmap(image, RectF(left, top, left + iw, top + ih),
                    v[OPACITY] / 100.f);
   }
-  const Layout &l = s->layouts[s->slot];
-  int cols = w < 620 ? 2 : 3, rows = 0, used = 0, xx[6] = {}, yy[6] = {};
+  Layout l = s->layouts[s->slot];
+  if (gpu) {
+    int style = l.style[4];
+    for (int i = 0; i < 6; i++) {
+      l.order[i] = i;
+      l.style[i] = style;
+      l.width[i] = i < 4 ? 1 : 0;
+    }
+  }
+  int cols = gpu || w < 620 ? 2 : 3, rows = 0, used = 0, xx[6] = {}, yy[6] = {};
   for (int i : l.order) {
     int span = lesser(cols, l.width[i]);
     hit[i] = {};
@@ -204,7 +212,13 @@ int paintBoard(HWND win, const Settings *s, const History *hist, RECT *hit,
     const float *series = hist->data[i];
     float val = count ? series[(hist->next + MAXSAMPLES - 1) % MAXSAMPLES] : -1;
     wchar_t text[64];
-    if (val < 0)
+    if (gpu && val >= 0)
+      StringCchPrintfW(text, 64,
+                       i == 0   ? L"%.1f%%"
+                       : i == 1 ? L"%.1f \u00b0C"
+                                : L"%.1f MiB",
+                       val);
+    else if (val < 0)
       StringCchCopyW(text, 64, L"Unavailable");
     else
       StringCchPrintfW(text, 64,
@@ -214,11 +228,18 @@ int paintBoard(HWND win, const Settings *s, const History *hist, RECT *hit,
                        val);
     float pad = 14;
     bool compact = bottom - top < 122;
-    label(names[i], left + pad, top + 10, right - 12, v[SUB], 0);
+    static const wchar_t *graphicsNames[] = {L"GPU utilization", L"Temperature",
+                                             L"Dedicated memory",
+                                             L"Shared memory"};
+    label(gpu ? graphicsNames[i] : names[i], left + pad, top + 10, right - 12,
+          v[SUB], 0);
     label(text, left + pad, top + 12 + v[FONTSIZE] * 1.45f, right - 8,
           val < 0 ? v[SUB] : color, compact || val < 0 ? 0 : 1);
     if (!compact)
-      label(i == 2   ? L"Read + write"
+      label(gpu      ? (i == 0   ? L"Busiest engine"
+                        : i == 1 ? L"Driver sensor"
+                                 : L"Currently in use")
+            : i == 2 ? L"Read + write"
             : i == 3 ? L"Receive + send"
             : i == 4 ? L"Busiest engine"
                      : L"",
@@ -273,9 +294,10 @@ int paintBoard(HWND win, const Settings *s, const History *hist, RECT *hit,
       }
     }
     ink->SetColor(ColorF((UINT32)v[SUB]));
-    for (int j = 0; j < 3; j++)
-      rt->DrawLine(Point2F(right - 6 - j * 4, bottom - 5),
-                   Point2F(right - 5, bottom - 6 - j * 4), ink);
+    if (!gpu)
+      for (int j = 0; j < 3; j++)
+        rt->DrawLine(Point2F(right - 6 - j * 4, bottom - 5),
+                     Point2F(right - 5, bottom - 6 - j * 4), ink);
     rt->PopAxisAlignedClip();
   }
   if (!used)
@@ -302,6 +324,74 @@ void videoInfo(wchar_t *out, size_t cap) {
           (unsigned long long)(desc.DedicatedVideoMemory >> 20),
           (unsigned long long)(desc.SharedSystemMemory >> 20));
       StringCchCatW(out, cap, b);
+    }
+    drop(d);
+  }
+  drop(f);
+}
+
+// GDI exports the WDDM query entry points. These x64 layouts mirror the public
+// d3dkmthk.h structures without requiring the kernel driver kit to build Iris.
+#include "gpu.h"
+struct OpenByLuid {
+  LUID id;
+  UINT handle;
+};
+struct AdapterQuery {
+  UINT handle, type;
+  void *data;
+  UINT bytes;
+};
+struct PerformanceData {
+  UINT physicalIndex;
+  UINT64 memoryHz, maxHz, maxOverclockHz, memoryBytes, pciBytes;
+  ULONG fan, power, temperature;
+  UCHAR powerState;
+};
+static_assert(sizeof(PerformanceData) == 64 &&
+                  offsetof(PerformanceData, temperature) == 56,
+              "WDDM x64 ABI");
+static_assert(sizeof(OpenByLuid) == 12 && sizeof(AdapterQuery) == 24,
+              "adapter query ABI");
+static float temperature(LUID id) {
+  using Open = LONG(WINAPI *)(OpenByLuid *);
+  using Query = LONG(WINAPI *)(AdapterQuery *);
+  using Close = LONG(WINAPI *)(const UINT *);
+  HMODULE lib = GetModuleHandleW(L"gdi32.dll");
+  auto open =
+      reinterpret_cast<Open>(GetProcAddress(lib, "D3DKMTOpenAdapterFromLuid"));
+  auto query =
+      reinterpret_cast<Query>(GetProcAddress(lib, "D3DKMTQueryAdapterInfo"));
+  auto close =
+      reinterpret_cast<Close>(GetProcAddress(lib, "D3DKMTCloseAdapter"));
+  if (!open || !query || !close)
+    return -1;
+  OpenByLuid a = {id, 0};
+  if (open(&a) < 0)
+    return -1;
+  PerformanceData perf = {};
+  AdapterQuery q = {a.handle, 62, &perf,
+                    sizeof perf}; // KMTQAITYPE_ADAPTERPERFDATA
+  LONG status = query(&q);
+  close(&a.handle);
+  return status < 0 ? -1 : gpuTemperature(perf.temperature);
+}
+void pollAdapters(Graphics *g) {
+  g->count = 0;
+  IDXGIFactory1 *f = nullptr;
+  if (FAILED(CreateDXGIFactory1(__uuidof(IDXGIFactory1), (void **)&f)))
+    return;
+  IDXGIAdapter1 *d = nullptr;
+  for (UINT i = 0; g->count < GPU_LIMIT && SUCCEEDED(f->EnumAdapters1(i, &d));
+       i++) {
+    DXGI_ADAPTER_DESC1 info = {};
+    if (SUCCEEDED(d->GetDesc1(&info)) &&
+        !(info.Flags & DXGI_ADAPTER_FLAG_SOFTWARE)) {
+      Adapter *a = &g->device[g->count++];
+      auto id = info.AdapterLuid;
+      gpuInit(a, ((uint64_t)(UINT32)id.HighPart << 32) | id.LowPart);
+      StringCchCopyW(a->name, 128, info.Description);
+      a->value[1] = temperature(id);
     }
     drop(d);
   }
