@@ -1,22 +1,66 @@
-# Iris
-**See beneath the surface.** A native Windows x64 system monitor by Dolores.
+<div align="center">
+  <img src="Iris.png" alt="Iris lavender jellyfish" width="104">
+  <h1>Iris</h1>
+  <p><strong>See beneath the surface.</strong></p>
+  <p>A native Windows system monitor with per-GPU history, a customizable dashboard and keyboard-accessible readings.</p>
+  <p>
+    <a href="https://github.com/qvsre/Iris/actions/workflows/windows.yml"><img alt="Windows build and tests" src="https://github.com/qvsre/Iris/actions/workflows/windows.yml/badge.svg"></a>
+    <a href="https://github.com/qvsre/Iris/releases/latest"><img alt="Latest release" src="https://img.shields.io/github/v/release/qvsre/Iris?color=9873df"></a>
+    <a href="LICENSE"><img alt="MIT license" src="https://img.shields.io/badge/license-MIT-40786c"></a>
+  </p>
+  <p><strong><a href="https://github.com/qvsre/Iris/releases/latest/download/IrisSetup.exe">Download for Windows x64</a></strong> · <a href="https://github.com/qvsre/Iris/releases/latest">Release notes and checksum</a> · <a href="CONTRIBUTING.md">Contribute</a></p>
+</div>
 
-<img src="Iris.png" width="120" alt="Lavender jellyfish">
+## Get started
 
-[Download a preview](https://github.com/qvsre/Iris/releases) and open IrisSetup.exe. Close an older copy first. The installer is unsigned. It creates a per-user Start menu shortcut and an Installed apps entry.
+1. Close any running copy of Iris. Download and run **IrisSetup.exe** for Windows 11 x64.
+2. Open **Iris** from Start. Installation is per user. Windows may show a SmartScreen warning because the installer is unsigned.
+3. Open **Graphics** to choose an adapter, or **Appearance** to preview a palette. Select **Apply** to save or **Cancel** to discard changes.
 
-## Make it yours
-Open **Appearance** to choose a palette or adjust individual colors, gradient, font, density, spacing, image placement and graph history. Changes preview behind the movable editor. Apply saves them. Cancel discards the preview. Use Installed fonts to choose a local typeface. Window material requests Mica or acrylic on supported desktops. Import and export share colors and presentation settings without sharing image files or paths.
+To verify a download, compare the output of `Get-FileHash .\IrisSetup.exe -Algorithm SHA256` with the checksum on the release page. Uninstall through **Settings → Apps → Installed apps**. Preferences and disabled startup entries are retained.
 
-**Layouts** stores four workspaces. Choose a widget and select Hidden, one or two columns, or a full row. Drag cards to exchange them, drag their bottom-right corner horizontally to resize, or use the layout controls. Right-click the dashboard to open Layouts. A GPU or disk chart can be unavailable while counters warm up or if a driver does not expose them. System lists per-adapter totals, logical CPU readings, volumes and memory. Network totals include active hardware interfaces, and GPU shows the busiest reported process engine.
+## Explore your system
 
-## Processes and management
-Filter by name or PID. Click a column to sort. Press Space on a tree row to fold or expand it. Double-click for a snapshot and offline file signature details. Command lines can contain secrets. Hide the inspector before sharing your screen. A missing signature alone says nothing about safety. View changes sampling and columns. Pause freezes collection after any pending sample. Process I/O includes non-disk transfers. Forced termination can lose work.
+| View | What you can do |
+| --- | --- |
+| Overview | Follow CPU, memory, disk, network, GPU and process counts. Drag cards to swap them or resize from a lower corner. |
+| Graphics | Switch adapters without losing their histories. Compare utilization, temperature, dedicated memory and shared memory. |
+| Processes | Filter by name or PID, sort columns, expand the process tree and inspect a process before requesting changes. |
+| System | Check logical processor activity, memory and commit limits, storage volumes, adapter totals and battery information. |
+| Services and Startup | Inspect a service or manage current-user Run entries. Changes require confirmation and Windows permissions. |
+| Appearance and Layouts | Adjust fonts, gradients, backgrounds and motion. Save four named layouts and choose line, area or bar charts. |
 
-Services requests Windows permissions without elevation. Startup handles current-user Run strings and preserves disabled entries under the current user's Software\\Dolores\\Iris\\DisabledStartup key. Restore them before uninstalling if desired. Windows policy and other startup controls can override Run. Uninstall preserves user settings in %LOCALAPPDATA%\\Iris and disabled entries.
+## Keyboard and accessibility
 
-## Development
-Use Visual Studio 2022 with Desktop development with C++, a Windows SDK and CMake 3.21 or later.
+| Shortcut | Action |
+| --- | --- |
+| Ctrl + 1, 2 or 3 | Overview, Processes or System |
+| Ctrl + G | Graphics |
+| Ctrl + R | Open a stable text snapshot of chart values and ranges |
+| Alt + R in Readings | Refresh the snapshot |
+| Ctrl + F | Focus process search |
+| Arrow keys on a chart | Move among visible charts |
+| Ctrl + Arrow on Overview | Swap widgets |
+| Space | Open Layouts on Overview or toggle a branch in the process tree |
+| Enter on a process | Inspect the selected process |
+
+Iris uses native Windows controls and accessibility labels. It follows system high contrast and reduced motion preferences. Use Readings to review text without the values changing as you read.
+
+## Reading the graphs
+
+Windows driver support varies. Missing values appear as unavailable. The Graphics view tracks up to 16 DXGI hardware adapters by locally unique identifier. It sums process activity per engine and displays the busiest engine, not a sum across unrelated engines. Linked adapters use physical index zero. Temperature comes from the Windows driver performance interface, without an added kernel driver. Charts keep up to 600 samples in memory.
+
+Network throughput totals active hardware interfaces. Process I/O includes transfers other than disk access. An unsigned executable alone is not evidence of malicious activity.
+
+## Privacy and safety
+
+Iris runs locally without an analytics service. Settings and a bounded diagnostic log reside in `%LOCALAPPDATA%\Iris`. Exported themes omit local background paths. Command lines can contain secrets. Close the inspector before sharing screenshots.
+
+Save work before terminating processes or stopping services. Restore startup entries before uninstalling if you want them to run again. See [Security](SECURITY.md) for access boundaries and reporting guidance.
+
+## Build from source
+
+Use Visual Studio 2022 with Desktop development with C++, the Windows SDK and CMake 3.21 or later.
 
 ```powershell
 cmake --preset windows
@@ -25,4 +69,6 @@ ctest --preset release --output-on-failure
 .\build\Release\Iris.exe
 ```
 
-Use the debug preset for debug builds. With NSIS 3 installed, copy build/Release/Iris.exe into the source root and run makensis setup.nsi to package. On Linux use cmake -S . -B build, cmake --build build and ctest --test-dir build for portable tests. The isolated CI script installs and removes a disposable copy. See PROGRESS.md for limitations.
+[Development and packaging](CONTRIBUTING.md) · [Change log](CHANGELOG.md) · [Validation and limits](PROGRESS.md) · [Third-party notices](THIRD_PARTY_NOTICES.md)
+
+Copyright © 2027 Dolores. Distributed under the [MIT License](LICENSE).

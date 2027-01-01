@@ -1,3 +1,13 @@
-build/
-Iris.exe
-IrisSetup.exe
+/build*/
+/out/
+/.vs/
+/Iris.exe
+/IrisSetup.exe
+/IrisSetup.exe.sha256
+*.user
+*.obj
+*.pdb
+*.ilk
+*.res
+*.suo
+*.log

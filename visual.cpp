@@ -33,6 +33,7 @@ static void resetTarget() {
   drop(rt);
 }
 void releaseBoard() {
+  lastFont = -1; // Text formats are released too, even when settings are unchanged.
   resetTarget();
   for (auto &f : formats)
     drop(f);

@@ -1,3 +1,10 @@
+# 0.3.0
+
+- Added a Graphics view with per-adapter utilization, temperature and memory histories.
+- Added keyboard shortcuts, chart readings with ranges, visible focus indicators and Windows accessibility labels.
+- Added GPU fixtures and Windows rendering and accessibility tests.
+- Adopted the MIT license.
+
 # 0.2 Preview 2
 - Added installed fonts, movable gradient endpoints, window materials, column order persistence and tooltips.
 - Added local command-line inspection, GPU per-process readings, graphics memory counters and migration from Preview 1.

@@ -20,6 +20,7 @@ int main(void) {
   HWND edit = CreateWindowW(L"EDIT", L"", WS_CHILD | WS_TABSTOP, 0, 0, 100, 30,
                             parent, NULL, NULL, NULL);
   VERIFY(edit);
+  fprintf(stderr,"Validating accessible names\n");
   accessible(edit, L"Graphics test label");
   IAccessible *acc = NULL;
   VARIANT child;
@@ -44,6 +45,7 @@ int main(void) {
     record(&h, sample);
   }
   for (int style = 0; style < 3; style++) {
+    fprintf(stderr,"Recreating renderer with chart style %d\n",style);
     s.layouts[0].style[4] = style;
     VERIFY(paintBoard(parent, &s, &h, hit, L"", -1, 1, 1, 1));
     VERIFY(hit[0].right <= hit[1].left && hit[1].bottom <= hit[3].top &&
