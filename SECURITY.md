@@ -1,0 +1,1 @@
+Iris runs as the invoking user. It does not upload telemetry. Do not share screenshots containing private process paths. Report security issues privately to Dolores without credentials or process dumps. This development build has not received a full audit.

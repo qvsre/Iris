@@ -1,0 +1,1 @@
+Keep the model portable C17 and Windows calls in platform modules. Never elevate automatically. Test actions with controlled fixtures only. Run CMake and CTest before committing. Record verification limits in PROGRESS.md. Preserve Dolores attribution and obtain approval for remote changes and licensing.
